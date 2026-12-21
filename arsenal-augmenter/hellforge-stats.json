@@ -1,0 +1,116 @@
+{
+  "format": 1,
+  "weapons": {
+    "AR-2 Coyote": {
+      "attachment.muzzle.8mm_compensator.modifier.sway": 1,
+      "attachment.muzzle.8mm_flash_hider.ergonomics_modifier": -5,
+      "attachment.muzzle.8mm_flash_hider.modifier.sway": 1,
+      "attachment.muzzle.8mm_muzzle_brake_custom_assault_rifle_large_calibre.modifier.sway": 1
+    },
+    "AR-23 Liberator": {
+      "attachment.underbarrel.angled_foregrip_advanced.ergonomics_modifier": 5,
+      "attachment.underbarrel.angled_foregrip_advanced.modifier.sway": 0.9,
+      "attachment.underbarrel.vertical_grip_advanced.ergonomics_modifier": 0,
+      "attachment.underbarrel.vertical_grip_advanced.modifier.climb_vertical": 0.9,
+      "attachment.underbarrel.vertical_grip_advanced.modifier.recoil_vertical": 0.9,
+      "attachment.magazine.rifle_5_5x50mm_drum.ergonomics_modifier": -10,
+      "attachment.underbarrel.laser_sight.ergonomics_modifier": 0,
+      "attachment.underbarrel.vertical_grip_45_degree.ergonomics_modifier": -5,
+      "attachment.underbarrel.vertical_grip_45_degree.modifier.climb_horizontal": 0.8,
+      "attachment.underbarrel.vertical_grip_45_degree.modifier.climb_vertical": 0.8,
+      "attachment.underbarrel.vertical_grip_45_degree.modifier.recoil_horizontal": 0.8,
+      "attachment.underbarrel.vertical_grip_45_degree.modifier.sway": 1.2
+    },
+    "AR-23A Liberator Carbine": {
+      "attachment.magazine.rifle_5_5x50mm_drum_carbine.ergonomics_modifier": -10,
+      "attachment.underbarrel.flashlight.ergonomics_modifier": 0
+    },
+    "AR-23P Liberator Penetrator": {
+      "attachment.muzzle.5_5mm_muzzle_brake_custom_penetrator.modifier.sway": 1,
+      "attachment.muzzle.5_5mm_compensator.modifier.sway": 1,
+      "attachment.muzzle.5_5mm_flash_hider.modifier.sway": 1,
+      "attachment.muzzle.5_5mm_flash_hider.ergonomics_modifier": -5
+    },
+    "AR-32 Pacifier": {
+      "attachment.muzzle.5mm_muzzle_brake_custom_karbin.modifier.sway": 1
+    },
+    "AR-59 Suppressor": {
+      "attachment.magazine.whisper_rifle_5_5x50mm_drum.ergonomics_modifier": -10
+    },
+    "AR-61 Tenderizer": {
+      "attachment.muzzle.8mm_muzzle_brake_custom_tenderdizer.modifier.sway": 1
+    },
+    "AR/GL-21 One-Two": {
+      "attachment.muzzle.8mm_muzzle_break.modifier.sway": 1
+    },
+    "BR-14 Adjudicator": {
+      "attachment.muzzle.8mm_muzzle_brake_custom_adjudicator.modifier.sway": 1
+    },
+    "LAS-12 Sai": {
+      "attachment.muzzle.laser_blaster_focus.ergonomics_modifier": -5,
+      "attachment.magazine.laser_heatsink_blaster_improved_cooldown.ergonomics_modifier": -10
+    },
+    "MP-98 Knight": {
+      "attachment.magazine.smg_9x20mm_top_mounted_extended.ergonomics_modifier": -10
+    },
+    "P-19 Redeemer": {
+      "attachment.magazine.pistol_9x20mm_extended.ergonomics_modifier": 0
+    },
+    "PLAS-39 Accelerator Rifle": {
+      "attachment.optics.sniper_scope_10x_helghast.ergonomics_modifier": 0
+    },
+    "R-4 Hyena": {
+      "attachment.muzzle.9mm_compensator.modifier.sway": 1,
+      "attachment.muzzle.9mm_flash_hider.ergonomics_modifier": -5,
+      "attachment.muzzle.9mm_flash_hider.modifier.sway": 1,
+      "attachment.muzzle.muzzle_brake_custom_drake.modifier.sway": 1,
+      "attachment.magazine.rifle_drake_short.ergonomics_modifier": 10
+    },
+    "R-63 Diligence": {
+      "attachment.muzzle.9mm_muzzle_break.modifier.sway": 1
+    },
+    "R-63CS Diligence Counter Sniper": {
+      "attachment.muzzle.9mm_muzzle_brake_custom_diligence_counter_sniper.modifier.sway": 1,
+      "attachment.underbarrel.angled_foregrip.modifier.sway": 0.8,
+      "attachment.underbarrel.angled_foregrip_with_laser.ergonomics_modifier": 5,
+      "attachment.underbarrel.angled_foregrip_with_laser.modifier.sway": 0.8,
+      "attachment.underbarrel.laser_sight_flashlight.ergonomics_modifier": 0,
+      "attachment.underbarrel.vertical_grip_flashlight.ergonomics_modifier": -5
+    },
+    "R-72 Censor": {
+      "attachment.magazine.rifle_justice_extended.ergonomics_modifier": -10,
+      "attachment.magazine.rifle_justice_standard.ergonomics_modifier": 0
+    },
+    "SG-225 Breaker": {
+      "attachment.magazine.shotgun_12g_drum.ergonomics_modifier": -10
+    },
+    "SG-225SP Breaker Spray&Pray": {
+      "attachment.magazine.shotgun_12g_magazine_standard_light.ergonomics_modifier": 10
+    },
+    "SG-8 Punisher": {
+      "attachment.muzzle.10g_duckbill.modifier.sway": 1
+    },
+    "SMG-203 Gallant": {
+      "attachment.magazine.smg_9x20mm_top_mounted_extended_solvent.ergonomics_modifier": -10
+    },
+    "SMG-32 Reprimand": {
+      "attachment.muzzle.12mm_compensator.modifier.sway": 1,
+      "attachment.muzzle.12mm_flash_hider.ergonomics_modifier": -5,
+      "attachment.muzzle.12mm_flash_hider.modifier.sway": 1,
+      "attachment.muzzle.12mm_muzzle_break.modifier.sway": 1
+    },
+    "SMG-37 Defender": {
+      "attachment.magazine.smg_12x25mm_drum.ergonomics_modifier": -10
+    },
+    "SMG-72 Pummeler": {
+      "attachment.magazine.smg_12x25mm_drum_pummeler.ergonomics_modifier": -10
+    },
+    "SMG/FLAM-34 Stoker": {
+      "attachment.magazine.smg_flamer_drum_magazine.ergonomics_modifier": -20,
+      "attachment.magazine.smg_flamer_extended_magazine.ergonomics_modifier": -10
+    },
+    "AR-11 Arbitrator": {
+      "attachment.muzzle.5_5mm_muzzle_break.modifier.sway": 1
+    }
+  }
+}
