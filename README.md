@@ -4,7 +4,7 @@ Gives you more options to customize your weapons, without leaving the design spa
 
 Part of the **Helldivers Hotfixer Modpack**, a set of HellForge mods for Helldivers 2 ([github.com/Telair-JC/helldivers-hotfixer](https://github.com/Telair-JC/helldivers-hotfixer)). Required together with Gunplay Governor. Included in: Complete Experience and Vanilla+ Experience.
 
-**Version 0.9.0 (beta).** Patch notes: [Complete](https://telair-jc.github.io/helldivers-hotfixer/complete.html), [Vanilla+](https://telair-jc.github.io/helldivers-hotfixer/vanilla-plus.html). Per-mod changes: [CHANGELOG.md](CHANGELOG.md).
+**Version 0.9.1 (beta).** Patch notes: [Complete](https://telair-jc.github.io/helldivers-hotfixer/complete.html), [Vanilla+](https://telair-jc.github.io/helldivers-hotfixer/vanilla-plus.html). Per-mod changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it does
 
@@ -12,6 +12,7 @@ Part of the **Helldivers Hotfixer Modpack**, a set of HellForge mods for Helldiv
 - Out-of-universe primary weapons gain their own level progression, mission experience, camo support, and occasionally some theme-appropriate attachment options.
 - Adds three weapon camos, Helldiver Camo, Quicksilver and Quicksilver Camo, to every weapon that offers Arctic Camo: free from the first mastery level on the game's own weapons, and at Arctic Camo's level and price on this mod's own weapons.
 - Puts every weapon's paint cards in one order in the Armory: Default, Helldiver, Helldiver Camo, Quicksilver, Quicksilver Camo, Arctic, Arctic Camo, Desert, Desert Camo, Forest, Forest Camo, Urban, Urban Camo, Venus, Night. Camos that other mods add follow Night.
+- The CE-96 Lasgun (HELLDIVERS X DUNE warbond mod) starts with no optic, underbarrel or muzzle attachment, and the LAS-55 Partisan (Laser DMR mod) starts with no muzzle attachment.
 - Sights and attachments are repositioned on several weapons to improve weapon look and feel.
 - Some weapons received adjustments to rails and animations to support more attachment options.
 - Numerous small graphics adjustments to make weapons bug-free and act as you'd expect.
@@ -28,7 +29,7 @@ The three camos are copies of Arctic Camo with recoloured material tables (hellf
 
 ## Install
 
-1. Put `arsenal-augmenter-0.9.0.zip` in `<HellForge>\mods` (keep it as the zip).
+1. Put `arsenal-augmenter-0.9.1.zip` in `<HellForge>\mods` (keep it as the zip).
 2. Switch it on on the Mods page.
 3. Start a session once, then close and restart the game (and HellForge) once so the new weapon slots are picked up.
 
@@ -69,6 +70,6 @@ The patch files hold Arrowhead's own game bytes, so do not upload this folder or
 
 1. Put the unpacked `arsenal-augmenter` folder (with its `data` folder) in `<HellForge>\mods` and leave it switched off. Remove any zip copy of the same mod: two copies of one id load neither.
 2. Run `HellForge.Cli package-mod --mod mods\arsenal-augmenter` from the HellForge folder, or use **Prepare for sharing** in the mod's ⋮ menu, or run `prepare-for-sharing.bat`. Run it from inside `mods`: from outside (with `--out`) the recipe names only Steam's build, while from inside it also names HellForge's pinned game copy, so players need no Steam download. `prepare-for-sharing.bat check` only reports which bytes are the game's.
-3. Upload `<HellForge>\exports\arsenal-augmenter-0.9.0.zip` to the Release.
+3. Upload `<HellForge>\exports\arsenal-augmenter-0.9.1.zip` to the Release.
 
 Prepare for sharing refuses to write a zip if the recipe would not rebuild the files exactly.

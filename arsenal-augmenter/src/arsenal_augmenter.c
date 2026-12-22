@@ -1927,6 +1927,355 @@ static void ce96_repair(HfMod* mod, float dt)
 }
 
 
+/* ---- 0.9.1: the Laser DMR mod's LAS-55 Partisan has no muzzle; the CE-96's layout is queued early; what the records say, in the log ---------- */
+/* The Laser DMR mod (Giblett) builds the LAS-55 Partisan on the Scythe. In its own handler of HF_EVENT_ENTITIES_READY it writes the Scythe's default
+ * attachments over the Partisan's record, packed without a gap, the 10x for the optic and without the heat sink: and the Scythe's own muzzle
+ * (slot 4) stays in that list, so the Partisan came with the Scythe's muzzle on its barrel and no muzzle to choose in its menu. The weapon
+ * has none of its own: PARTISAN_FROM seconds after the entities are ready (the mod's write is in the same event) the Scythe's muzzle in the
+ * slot-4 pair of the Partisan's defaults is replaced by No Muzzle (NO_MUZZLE: the card other weapons get as their own barrel), the pair staying
+ * where it is, and nothing else in the record is changed. HellForge's own field edit is tried first (the way the Laser DMR mod wrote its defaults); if the
+ * record still holds the pair a second later, the pairs are written into it directly. The record is watched for PARTISAN_WINDOW seconds.
+ *
+ * The CE-96 (the Dune warbond mod's): its record is created when the game loads its entities, as a copy of the Scythe's, and the game fills a
+ * weapon's slots from its defaults then, ahead of the repair above (ce96_repair). The paint-only layout is queued from HF_EVENT_GAME_LOADED
+ * (the Dune mod has added the weapon by then, after this mod's own init), so the record is made with it. If HellForge refuses the edit, the log says so
+ * and ce96_repair works as before.
+ *
+ * records_tick (audit_weapon) writes what the CE-96's and the Partisan's records hold into the log at 6, 40, 100 and 240 seconds after the
+ * entities are ready (read only): a record that something changes again later shows in it.
+ *
+ * The Partisan's saved muzzle (0.9.1, third try): the player's own saved picks are applied when the game reads the profile, about 1.5 s
+ * before the entities-ready event, while the Partisan's record is still the Scythe's copy. The Scythe's muzzle was saved in slot 4 then (the
+ * armory showed it), and neither taking it out of the defaults afterwards, nor taking slot 4 out of the weapon's slots (the second try:
+ * the pick stayed), nor asking HellForge to clear the pick (set_item_pick takes an item, and 0 is none: "no customization item has that
+ * id") takes it off the weapon. A weapon whose muzzle is plain gets the pick No Muzzle (NO_MUZZLE) in slot 4, as the Peacemaker's and the
+ * Breaker's saved picks show. So the Partisan keeps its muzzle slot and No Muzzle becomes its default there: queue_partisan_early queues
+ * that for the entity load (the record has it when the game reads the profile), partisan_repair puts it back after the Laser DMR mod's
+ * handler has written the Scythe's muzzle, and partisan_pick, once the default is in the record, sets the saved pick to it
+ * (set_item_pick: a game item is taken as the weapon's default of the slot). Each says in the log what it did and what HellForge answered. */
+#define PARTISAN         0xEA9F8304u            /* LAS-55 Partisan (the Laser DMR mod's): loadout id */
+#define PARTISAN_ENTITY  0xEA9F8304BA6BB3DEull  /* its entity (the hash of its name, so the same on every PC) */
+#define CE96_ENTITY      0xD279077DE9D2CA75ull  /* the CE-96 Lasgun's entity (the Dune warbond mod's) */
+#define MUZZLE_SLOT_ID   4u
+#define PARTISAN_FROM    1.5f                   /* seconds after the entities are ready before the Partisan's record is touched: the Laser DMR mod's write is in the same event */
+#define PARTISAN_WINDOW  45.0f                  /* seconds it is watched after the entities are ready */
+#define PARTISAN_TRIES   6                      /* writes at most in one window */
+
+static float g_partisan_window;                 /* seconds left of the window; set by HF_EVENT_ENTITIES_READY */
+static float g_ready_clock;                     /* seconds since HF_EVENT_ENTITIES_READY */
+static int g_partisan_stage;                    /* 0 not changed yet, 1 field edit queued, 2 written directly, 3 as wanted */
+static int g_partisan_tries;
+static int g_audit_next;                        /* the next of kAuditAt to log */
+static const float kAuditAt[] = {6.0f, 40.0f, 100.0f, 240.0f};
+#define SCYTHE_MUZZLE    3910662043u            /* the Scythe's muzzle (slot 4): what the Partisan inherits and what the profile saved on it */
+#define NO_MUZZLE        175121524u             /* 'No Muzzle': the weapon's own barrel; the card this mod gives other weapons as their muzzle slot's default (kSlotEdits), and the pick saved on the Peacemaker, Breaker, Arbitrator, Evictor... */
+#define PICK_FROM        2.0f                   /* seconds after the entities are ready before the saved picks are read */
+#define PICK_UNTIL       120.0f                 /* and the last second a pick is waited for */
+#define PICK_TRIES       3                      /* clearing requests at most */
+static int g_pick_state;                        /* 0 looking, 1 clearing asked, 2 done, 3 given up */
+static int g_pick_tries;
+static float g_pick_wait;
+
+static void text_pairs(const uint32_t* d, int n, char* out, size_t cap)
+{
+    size_t k = 0;
+    out[0] = 0;
+    for (int i = 0; i + 1 < n; i += 2)
+    {
+        if (d[i] == 0 && d[i + 1] == 0) continue;
+        int w = snprintf(out + k, cap - k, "%s%u/%u", k ? " " : "", d[i], d[i + 1]);
+        if (w < 0 || (size_t)w >= cap - k) break;
+        k += (size_t)w;
+    }
+    if (!k) snprintf(out, cap, "none");
+}
+
+static void text_list(const uint32_t* d, int n, char* out, size_t cap)
+{
+    size_t k = 0;
+    out[0] = 0;
+    for (int i = 0; i < n; i++)
+    {
+        if (d[i] == 0) continue;
+        int w = snprintf(out + k, cap - k, "%s%u", k ? " " : "", d[i]);
+        if (w < 0 || (size_t)w >= cap - k) break;
+        k += (size_t)w;
+    }
+    if (!k) snprintf(out, cap, "none");
+}
+
+/* a weapon's customization record: 1 found (*at), 0 not there, -1 this HellForge cannot look. fallback: the entity to use when the
+ * game has no loadout id for it (0: none) */
+static int wc_record(const HfApi* api, uint32_t weapon, uint64_t fallback, uintptr_t* at)
+{
+    if (api->size < offsetof(HfApi, weapon_entity) + sizeof(void*) || !api->component_record || !api->weapon_entity || !api->read || !api->write) return -1;
+    uint64_t entity = api->weapon_entity(weapon);
+    if (!entity) entity = fallback;
+    if (!entity) return 0;
+    uint32_t stride = 0;
+    uintptr_t rec = api->component_record("WeaponCustomizationComponentData", entity, &stride);
+    if (!rec || stride < WC_MIN_STRIDE) return 0;
+    *at = rec;
+    return 1;
+}
+
+/* the CE-96's paint-only layout, queued for the game's entity load (HF_EVENT_GAME_LOADED) */
+static void queue_ce96_early(const HfApi* api, HfMod* mod)
+{
+    int queued = 0, refused = 0;
+    for (int i = 0; i < 10 && !refused; i++)
+    {
+        HfField f = HF_FIELD_AT(WeaponCustomization, slots, i);
+        HfValue v = HF_U32(i == 0 ? PAINT_SLOT_ID : 0u);
+        if (api->set_field(mod, (HfRef)CE96_ENTITY, &f, &v)) refused++; else queued++;
+    }
+    for (int i = 0; i < 20 && !refused; i++)
+    {
+        HfField f = HF_FIELD_AT(WeaponCustomization, defaults, i);
+        HfValue v = HF_U32(i == 0 ? PAINT_SLOT_ID : (i == 1 ? DEFAULT_PAINT : 0u));
+        if (api->set_field(mod, (HfRef)CE96_ENTITY, &f, &v)) refused++; else queued++;
+    }
+    if (refused) LOG("CE-96 Lasgun: its paint-only slots and defaults were not queued for the entity load (HellForge refused the edit after %d: the weapon is not added yet, or the Dune warbond mod is off); the record is repaired once the entities are ready", queued);
+    else LOG("CE-96 Lasgun: its paint-only slots and defaults are queued for the game's entity load (%d edits)", queued);
+}
+
+/* the Partisan's defaults with No Muzzle in the muzzle pair, queued for the game's entity load (HF_EVENT_GAME_LOADED) like the CE-96's layout.
+ * The record the Laser DMR mod gets from the Scythe holds slots 2 1 4 5 3 (this mod's log, every session; the slots stay as they are). Its
+ * defaults, once its own handler has written them (HF_EVENT_ENTITIES_READY, after the game has read the profile), are the pairs below with the
+ * Scythe's muzzle 4/3910662043 in the first (this mod's log, every session: the 10x for the optic, the underbarrel's default, the default
+ * paint); partisan_repair puts No Muzzle back in that pair afterwards. Queued first, the record has No Muzzle as its muzzle default when the
+ * game reads the profile. */
+static void queue_partisan_early(const HfApi* api, HfMod* mod)
+{
+    static const uint32_t defaults[20] = {MUZZLE_SLOT_ID, NO_MUZZLE, 2, 3840270279u, 1, 3651359518u, 3, 2163992125u};
+    int queued = 0, refused = 0;
+    for (int i = 0; i < 20 && !refused; i++)
+    {
+        HfField f = HF_FIELD_AT(WeaponCustomization, defaults, i);
+        HfValue v = HF_U32(defaults[i]);
+        if (api->set_field(mod, (HfRef)PARTISAN_ENTITY, &f, &v)) refused++; else queued++;
+    }
+    if (refused) LOG("LAS-55 Partisan: its defaults with No Muzzle were not queued for the entity load (HellForge refused the edit after %d: the weapon is not added yet, or the Laser DMR mod is off)", queued);
+    else LOG("LAS-55 Partisan: its defaults (4/%u 2/3840270279 1/3651359518 3/2163992125: No Muzzle for the muzzle) are queued for the game's entity load (%d edits)", NO_MUZZLE, queued);
+}
+
+static void partisan_repair(HfMod* mod, float dt)
+{
+    static float wait = 1.0f;
+    static int off, clean_said, gave_up;
+    if (!g_entities_ready || off || g_partisan_window <= 0) return;
+    g_partisan_window -= dt;
+    if (g_partisan_window <= 0)
+    {
+        g_partisan_window = 0;
+        LOG("LAS-55 Partisan: its record is not looked at again until the game loads its entities again (stage %d, %d write(s))", g_partisan_stage, g_partisan_tries);
+        return;
+    }
+    wait += dt;
+    if (wait < 1.0f) return;
+    wait = 0;
+    if (g_ready_clock < PARTISAN_FROM || gave_up) return;
+    const HfApi* api = HF_API(mod);
+    uintptr_t at = 0;
+    int have = wc_record(api, PARTISAN, PARTISAN_ENTITY, &at);
+    if (have < 0) { off = 1; LOG("LAS-55 Partisan: this HellForge cannot find a weapon's record: its muzzle is not looked at"); return; }
+    if (have == 0) return;                                                       /* the Laser DMR mod is off */
+    uint32_t defaults[20], slots[10];
+    if (api->read(at + WC_DEFAULTS, defaults, sizeof defaults) != 0 || api->read(at + WC_SLOTS, slots, sizeof slots) != 0) return;
+
+    uint32_t want[20];
+    memcpy(want, defaults, sizeof want);
+    int found = 0, has_pair = 0;
+    for (int i = 0; i < 20; i += 2)
+    {
+        if (want[i] != MUZZLE_SLOT_ID) continue;
+        has_pair = 1;
+        if (want[i + 1] == NO_MUZZLE) continue;
+        want[i + 1] = NO_MUZZLE;                                                 /* the pair stays where it is: only its item changes */
+        found++;
+    }
+    if (!has_pair)
+        for (int i = 0; i < 20; i += 2)
+            if (want[i] == 0 && want[i + 1] == 0) { want[i] = MUZZLE_SLOT_ID; want[i + 1] = NO_MUZZLE; found++; break; }
+    char before[256], after[256], list[96];
+    if (!found)
+    {
+        if (g_partisan_stage == 1 || g_partisan_stage == 2)
+        {
+            g_partisan_stage = 3;
+            text_pairs(defaults, 20, after, sizeof after);
+            LOG("LAS-55 Partisan: its defaults are now %s: No Muzzle in slot 4", after);
+        }
+        else if (g_partisan_stage == 0 && !clean_said)
+        {
+            clean_said = 1;
+            text_pairs(defaults, 20, after, sizeof after);
+            LOG("LAS-55 Partisan: its defaults are %s: the muzzle default is No Muzzle already", after);
+        }
+        return;
+    }
+    if (g_partisan_tries >= PARTISAN_TRIES)
+    {
+        gave_up = 1;
+        LOG("LAS-55 Partisan: the muzzle default is still not No Muzzle in its record after %d write(s): left as it is", g_partisan_tries);
+        return;
+    }
+    text_pairs(defaults, 20, before, sizeof before);
+    text_pairs(want, 20, after, sizeof after);
+    text_list(slots, 10, list, sizeof list);
+    g_partisan_tries++;
+    if (g_partisan_window < 10.0f) g_partisan_window = 10.0f;                  /* a write keeps the window open at least this long */
+    if (g_partisan_stage == 0)
+    {
+        int queued = 0, refused = 0;
+        for (int i = 0; i < 20; i++)
+        {
+            if (want[i] == defaults[i]) continue;
+            HfField f = HF_FIELD_AT(WeaponCustomization, defaults, i);
+            HfValue v = HF_U32(want[i]);
+            if (api->set_field(mod, (HfRef)PARTISAN_ENTITY, &f, &v)) refused++; else queued++;
+        }
+        g_partisan_stage = 1;
+        LOG("LAS-55 Partisan: defaults were %s (slots %s): the Scythe's muzzle becomes No Muzzle, now %s (%d field edit(s) queued, %d refused)", before, list, after, queued, refused);
+        return;
+    }
+    if (api->write(at + WC_DEFAULTS, want, sizeof want) == 0)
+    {
+        g_partisan_stage = 2;
+        LOG("LAS-55 Partisan: the record still had %s: written directly, now %s", before, after);
+    }
+    else LOG("LAS-55 Partisan: its defaults could not be written");
+}
+
+/* once the game has the player's picks and the record's muzzle default is No Muzzle: the Partisan's saved muzzle pick (the Scythe's, or none)
+ * is set to No Muzzle (HellForge's set_item_pick, SDK 23: a game item is taken as the weapon's default of the slot) */
+static void partisan_pick(HfMod* mod, float dt)
+{
+    static int said_already;
+    if (!g_entities_ready || g_pick_state >= 2) return;
+    g_pick_wait += dt;
+    if (g_pick_wait < 1.0f || g_ready_clock < PICK_FROM) return;
+    g_pick_wait = 0;
+    const HfApi* api = HF_API(mod);
+    if (api->size < offsetof(HfApi, set_item_pick) + sizeof(void*) || !api->item_pick || !api->set_item_pick)
+    {
+        g_pick_state = 3;
+        LOG("LAS-55 Partisan: this HellForge cannot read or set a weapon's saved picks (it needs SDK 23): its saved muzzle is not looked at");
+        return;
+    }
+    uintptr_t at = 0;
+    if (wc_record(api, PARTISAN, PARTISAN_ENTITY, &at) <= 0) { g_pick_state = 2; return; }      /* the Laser DMR mod is off */
+    uint32_t paint = api->item_pick(mod, PARTISAN, PAINT_SLOT_ID);
+    uint32_t muzzle = api->item_pick(mod, PARTISAN, MUZZLE_SLOT_ID);
+    if (muzzle == NO_MUZZLE)
+    {
+        if (g_pick_state == 1) LOG("LAS-55 Partisan: its saved muzzle pick is No Muzzle now (slot 4 shows %u)", muzzle);
+        else if (!said_already) { said_already = 1; LOG("LAS-55 Partisan: its saved muzzle pick is No Muzzle already"); }
+        g_pick_state = 2;
+        return;
+    }
+    if (muzzle != 0 && muzzle != SCYTHE_MUZZLE)
+    {
+        g_pick_state = 2;
+        LOG("LAS-55 Partisan: its saved muzzle pick is item %u, neither the Scythe's muzzle nor No Muzzle: left alone", muzzle);
+        return;
+    }
+    if (muzzle == 0 && paint == 0)                                                                /* the game has not shown the picks yet */
+    {
+        if (g_ready_clock > PICK_UNTIL)
+        {
+            g_pick_state = 3;
+            LOG("LAS-55 Partisan: the game showed none of its saved picks within %.0f s: its muzzle pick is not looked at", (double)PICK_UNTIL);
+        }
+        return;
+    }
+    uint32_t defaults[20];
+    int has_default = 0;
+    if (api->read(at + WC_DEFAULTS, defaults, sizeof defaults) == 0)
+        for (int i = 0; i < 20; i += 2)
+            if (defaults[i] == MUZZLE_SLOT_ID && defaults[i + 1] == NO_MUZZLE) has_default = 1;
+    if (!has_default)                                                                             /* partisan_repair has not written it yet */
+    {
+        if (g_ready_clock > PICK_UNTIL)
+        {
+            g_pick_state = 3;
+            LOG("LAS-55 Partisan: its record never got No Muzzle as its muzzle default within %.0f s: its saved muzzle pick is left as it is", (double)PICK_UNTIL);
+        }
+        return;
+    }
+    if (g_pick_tries >= PICK_TRIES)
+    {
+        g_pick_state = 3;
+        LOG("LAS-55 Partisan: its saved muzzle pick is still %u after %d request(s) to set No Muzzle: left as it is", muzzle, g_pick_tries);
+        return;
+    }
+    g_pick_tries++;
+    int rc = api->set_item_pick(mod, PARTISAN, MUZZLE_SLOT_ID, NO_MUZZLE);
+    g_pick_state = 1;
+    LOG("LAS-55 Partisan: its saved muzzle pick is %s (%u): setting it to No Muzzle (%u), request %d: HellForge answered %d (0 queued, 1 refused)",
+        muzzle ? "the Scythe's muzzle" : "none", muzzle, NO_MUZZLE, g_pick_tries, rc);
+    if (rc != 0)
+    {
+        g_pick_state = 3;
+        LOG("LAS-55 Partisan: HellForge refused to set slot 4 (its reason is in the lines just before this one): the saved pick stays");
+    }
+}
+
+static void audit_weapon(HfMod* mod, const char* label, uint32_t weapon, uint64_t fallback, float when)
+{
+    const HfApi* api = HF_API(mod);
+    uintptr_t at = 0;
+    int have = wc_record(api, weapon, fallback, &at);
+    if (have <= 0) { LOG("%s, %.0f s after the entities were ready: no customization record to read", label, (double)when); return; }
+    uint32_t defaults[20], slots[10], pkg = 0;
+    if (api->read(at + WC_DEFAULTS, defaults, sizeof defaults) != 0 || api->read(at + WC_SLOTS, slots, sizeof slots) != 0 ||
+        api->read(at + WC_PACKAGE, &pkg, sizeof pkg) != 0)
+    { LOG("%s, %.0f s after the entities were ready: its record could not be read", label, (double)when); return; }
+    char a[256], b[96], raw[96], picks[128];
+    text_pairs(defaults, 20, a, sizeof a);
+    text_list(slots, 10, b, sizeof b);
+    {
+        size_t k = 0;
+        raw[0] = 0;
+        for (int i = 0; i < 10; i++)
+        {
+            int w = snprintf(raw + k, sizeof raw - k, "%s%u", i ? "," : "", slots[i]);
+            if (w < 0 || (size_t)w >= sizeof raw - k) break;
+            k += (size_t)w;
+        }
+    }
+    if (api->size >= offsetof(HfApi, item_pick) + sizeof(void*) && api->item_pick)
+    {
+        size_t k = 0;
+        picks[0] = 0;
+        for (uint32_t s = 1; s <= 6; s++)
+        {
+            uint32_t p = api->item_pick(mod, weapon, s);
+            if (!p) continue;
+            int w = snprintf(picks + k, sizeof picks - k, "%s%u/%u", k ? " " : "", s, p);
+            if (w < 0 || (size_t)w >= sizeof picks - k) break;
+            k += (size_t)w;
+        }
+        if (!k) snprintf(picks, sizeof picks, "none");
+    }
+    else snprintf(picks, sizeof picks, "not readable");
+    LOG("%s, %.0f s after the entities were ready: slots %s (raw %s); defaults %s; package %u; saved picks %s", label, (double)when, b, raw, a, pkg, picks);
+}
+
+static void records_tick(HfMod* mod, float dt)
+{
+    if (!g_entities_ready) return;
+    g_ready_clock += dt;
+    partisan_repair(mod, dt);
+    partisan_pick(mod, dt);
+    if (g_audit_next < (int)(sizeof kAuditAt / sizeof kAuditAt[0]) && g_ready_clock >= kAuditAt[g_audit_next])
+    {
+        float when = kAuditAt[g_audit_next++];
+        audit_weapon(mod, "CE-96 Lasgun", CE96, 0, when);
+        audit_weapon(mod, "LAS-55 Partisan", PARTISAN, PARTISAN_ENTITY, when);
+    }
+}
+
 static void camo_resync(HfMod* mod, float dt)
 {
     static float waited;
@@ -1960,6 +2309,7 @@ static void tick(HfMod* mod, float dt, void* user)
     trace_key();
     if (g_dump_req) { InterlockedExchange(&g_dump_req, 0); dump_attachment_items(mod); }
     ce96_repair(mod, dt);
+    records_tick(mod, dt);
     level1_early(mod, dt);
     if (HF_API(mod)->game_state(mod) != HF_STATE_SHIP) return;
     pos_tick(dt);
@@ -4505,6 +4855,8 @@ static int install_report_cave(HfMod* mod);
 static void game_loaded(HfMod* mod, HfEvent event, void* user)
 {
     (void)event; (void)user;
+    queue_partisan_early(HF_API(mod), mod);   /* 0.9.1, second try: the Partisan's slots without the muzzle's, for the entity load */
+    queue_ce96_early(HF_API(mod), mod);   /* 0.9.1: the Dune warbond mod has added the CE-96 by now; its record is made when the game loads its entities */
     g_game_base = HF_API(mod)->module_base("game.dll", NULL);
     armory_order_hook(mod);   /* the paint order: its own checks, whatever the armory code below finds */
     if (!g_game_base ||
@@ -5458,6 +5810,14 @@ static void entities_ready(HfMod* mod, HfEvent event, void* user)
     g_entities_ready = 1;
     g_ce96_fixes = 0;
     g_ce96_window = CE96_WINDOW;   /* the CE-96's record is looked at for 30 s (ce96_repair) */
+    g_ready_clock = 0;             /* 0.9.1: the Partisan's record is looked at once the Laser DMR mod has written it (partisan_repair), and both records are logged (records_tick) */
+    g_partisan_window = PARTISAN_WINDOW;
+    g_partisan_stage = 0;
+    g_partisan_tries = 0;
+    g_audit_next = 0;
+    g_pick_state = 0;              /* 0.9.1, second try: the Partisan's saved muzzle pick is looked at once the game has the player's picks (partisan_pick) */
+    g_pick_tries = 0;
+    g_pick_wait = 0;
     sightliner_arm();              /* the Sightliner's mastery is cleaned (sightliner_scrub) */
     for (size_t i = 0; i < sizeof kSlotJobs / sizeof kSlotJobs[0]; i++) open_slot(mod, &kSlotJobs[i]);
     for (size_t i = 0; i < sizeof kCloseJobs / sizeof kCloseJobs[0]; i++) close_slot(mod, kCloseJobs[i].entity, kCloseJobs[i].slot);
@@ -5494,6 +5854,6 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     if (hf_on_mission_end(mod, mission_ended, NULL, 0) != 0) LOG("no mission-end event: held-weapon marks are never cleared");
     if (api->on(mod, HF_EVENT_ENTITIES_READY, entities_ready, NULL) != 0) LOG("no entities event: the underbarrel slots are not opened");
     if (!api->on_game_thread(mod, tick, NULL)) { api->log(mod, "no game-thread callback: nothing renamed or owned"); return 1; }
-    LOG("Arsenal Augmenter 0.9.0: ready");
+    LOG("Arsenal Augmenter 0.9.1: ready");
     return 0;
 }

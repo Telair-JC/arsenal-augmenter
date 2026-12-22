@@ -1,4 +1,4 @@
-Arsenal Augmenter 0.9.0 beta (HellForge shared gameplay mod)
+Arsenal Augmenter 0.9.1 beta (HellForge shared gameplay mod)
 Part of the Helldivers Hotfixer Modpack (https://github.com/Telair-JC/helldivers-hotfixer). Required together with Gunplay Governor.
 In: Complete Experience and Vanilla+ Experience.
 
@@ -17,6 +17,8 @@ WHAT IT DOES
   - Puts every weapon's paint cards in one order in the Armory: Default, Helldiver, Helldiver Camo, Quicksilver, Quicksilver Camo,
     Arctic, Arctic Camo, Desert, Desert Camo, Forest, Forest Camo, Urban, Urban Camo, Venus, Night. Camos that other mods add follow
     Night.
+  - The CE-96 Lasgun (HELLDIVERS X DUNE warbond mod) starts with no optic, underbarrel or muzzle attachment, and the LAS-55 Partisan
+    (Laser DMR mod) starts with no muzzle attachment.
   - Numerous small graphics adjustments to make weapons bug-free and act as you'd expect.
 
 FIRST LAUNCH
@@ -36,7 +38,7 @@ HOW IT WORKS
   order is not touched and the log says so.
 
 INSTALL
-  1. Put arsenal-augmenter-0.9.0.zip in <HellForge>\mods (keep it as the zip).
+  1. Put arsenal-augmenter-0.9.1.zip in <HellForge>\mods (keep it as the zip).
   2. Switch it on on the Mods page.
   3. Start a session once, then close and restart the game (and HellForge) once so the new weapon slots are picked up.
 

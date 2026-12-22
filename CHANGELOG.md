@@ -2,6 +2,10 @@
 
 Every value is listed old → new on the [Vanilla+ patch notes](https://telair-jc.github.io/helldivers-hotfixer/vanilla-plus.html), which cover just Gunplay Governor and Arsenal Augmenter. The [Complete patch notes](https://telair-jc.github.io/helldivers-hotfixer/) cover the whole modpack. "Old" is the game's own value.
 
+## 0.9.1 (beta)
+
+- Bugfixes related to attachments from mod-created LAS-55 Partisan and CE-96 Lasgun
+
 ## 0.9.0 (beta)
 
 Initial release. Arsenal Augmenter is the attachments mod of the Helldivers Hotfixer Modpack: more weapon customization (unlocks, level progression, camos, attachment picks and repositioned sights), plus every change to muzzle devices, underbarrel attachments and optics and the ergonomics of magazines. Required together with Gunplay Governor.

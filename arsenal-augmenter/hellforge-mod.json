@@ -3,7 +3,7 @@
   "id": "local.arsenal-augmenter",
   "name": "Arsenal Augmenter",
   "icon": "icon.png",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Gives you more options to customize your weapons, without leaving the design space of original Helldivers 2. Secondary options get access to customization and level progression through the same menu you're used to. Primary and secondary weapons gain access to more of the game's own attachments, including 3 'new' underbarrel attachments from the game files.\n\n• Secondary weapons get their own level progression, gain experience at the end of missions, have camo support, and some appropriate attachment options to improve usability.\n• Out-of-universe primary weapons gain their own level progression, mission experience, camo support, and occasionally some theme-appropriate attachment options.\n• Weapon Patterns reorganized and 3 patterns added to the game.\n• Sights and attachments are repositioned on several weapons to improve weapon look and feel.\n• Some weapons received adjustments to rails and animations to support more attachment options.\n• Numerous small graphics adjustments to make weapons bug-free and act as you'd expect.\n\nRequired together with Gunplay Governor.\nAfter you first enable it, close and restart the game once so the new weapon slots are picked up.",
   "url": "https://github.com/Telair-JC/arsenal-augmenter",
   "gameplay": true,
