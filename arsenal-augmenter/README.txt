@@ -1,4 +1,4 @@
-Arsenal Augmenter 0.9.1 beta (HellForge shared gameplay mod)
+Arsenal Augmenter 0.9.5 beta (HellForge shared gameplay mod)
 Part of the Helldivers Hotfixer Modpack (https://github.com/Telair-JC/helldivers-hotfixer). Required together with Gunplay Governor.
 In: Complete Experience and Vanilla+ Experience.
 
@@ -8,6 +8,8 @@ WHAT IT DOES
   more of the game's own attachments, including 3 'new' underbarrel attachments from the game files.
   - Secondary weapons get their own level progression, gain experience at the end of missions, have camo support, and some
     appropriate attachment options to improve usability.
+  - In a solo session, the secondary weapon's XP bar plays after the primary weapon's at the end of a mission, with the game's own
+    sounds. Co-op sessions do not show it yet.
   - Out-of-universe primary weapons gain their own level progression, mission experience, camo support, and occasionally some
     theme-appropriate attachment options.
   - Sights and attachments are repositioned on several weapons to improve weapon look and feel.
@@ -19,6 +21,8 @@ WHAT IT DOES
     Night.
   - The CE-96 Lasgun (HELLDIVERS X DUNE warbond mod) starts with no optic, underbarrel or muzzle attachment, and the LAS-55 Partisan
     (Laser DMR mod) starts with no muzzle attachment.
+  - The LAS-22 Shear (Helldrivers Warbond mod) starts at level 1 and shows each heat sink once: the High Capacity unlocks at
+    level 13 for 7,000 requisition and the Rapid at level 24 for 25,000.
   - Numerous small graphics adjustments to make weapons bug-free and act as you'd expect.
 
 FIRST LAUNCH
@@ -38,7 +42,7 @@ HOW IT WORKS
   order is not touched and the log says so.
 
 INSTALL
-  1. Put arsenal-augmenter-0.9.1.zip in <HellForge>\mods (keep it as the zip).
+  1. Put arsenal-augmenter-0.9.5.zip in <HellForge>\mods (keep it as the zip).
   2. Switch it on on the Mods page.
   3. Start a session once, then close and restart the game (and HellForge) once so the new weapon slots are picked up.
 
@@ -56,7 +60,8 @@ GAME FILES
 
 LOG
   mod-local.arsenal-augmenter.log (under the CONSOLE page's log folder). It says which catalogue files changed and which weapons got
-  their slots. slot-layout.txt in the mod's folder is a cache of the slot layout the first launch learns.
+  their slots. The lines starting "XP bar:" follow the secondary weapon's XP bar step by step. slot-layout.txt in the mod's folder
+  is a cache of the slot layout the first launch learns.
 
 CREDITS
   Written for the Helldivers Hotfixer Modpack by Telair, against the HellForge SDK headers.

@@ -2,6 +2,16 @@
 
 Every value is listed old → new on the [Vanilla+ patch notes](https://telair-jc.github.io/helldivers-hotfixer/vanilla-plus.html), which cover just Gunplay Governor and Arsenal Augmenter. The [Complete patch notes](https://telair-jc.github.io/helldivers-hotfixer/) cover the whole modpack. "Old" is the game's own value.
 
+## 0.9.5 (beta)
+
+- LAS-22 Shear (Helldrivers Warbond mod): starts at level 1, and its heat sinks unlock with its levels (High Capacity at level 13 for 7,000 requisition, Rapid at level 24 for 25,000). Applied only while that mod is on.
+- The secondary weapon's XP bar now plays after the primary weapon's at the end of a mission, with sound (solo only)
+- Mission XP now goes to the secondary weapon you had equipped, even if you never drew it
+- Fixed attachments picked for the P-19 Redeemer, P-2 Peacemaker, P-113 Verdict and P-69 Veto going back to the default after a restart
+- Fixed a case where an attachment turned into a purple question mark after a mission
+- Fixed grenade cards in the Armory showing a weapon's level
+- The catalogue files are replaced more safely: if saving fails, the old file stays as it was
+
 ## 0.9.1 (beta)
 
 - Bugfixes related to attachments from mod-created LAS-55 Partisan and CE-96 Lasgun

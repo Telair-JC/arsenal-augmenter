@@ -25,6 +25,13 @@
 #ifdef _WIN32
 #include <windows.h>
 #endif
+#include <stdarg.h>
+#include <stddef.h>
+static void xb_tick(HfMod* mod);
+static void xp_snd_drain(HfMod* mod);
+static void xp_snd_install(HfMod* mod);
+static void xb_on_mission(HfMod* mod, int ended);
+static void xb_on_screen(uint32_t presenter, uint32_t last);
 
 #define LIBERATOR 2852344585u           /* AR-23 Liberator */
 #define CARBINE 1160920394u             /* AR-23A Liberator Carbine */
@@ -725,8 +732,15 @@ static int write_file(const char* path, const char* data, size_t size)
     int ok = fwrite(data, 1, size, f) == size;
     ok = fclose(f) == 0 && ok;
     if (!ok) { remove(temp); return 0; }
-    remove(path);
-    if (rename(temp, path) != 0) { LOG("could not put %s in place", path); return 0; }
+    /* 0.9.3: one step. Before, the file was deleted first and the new one renamed after: a crash or a refused rename between the two left the install
+     * with no catalogue file. Now the file at `path` is the old one or the new one at every moment; when it cannot be replaced (it is open in
+     * another program, say) the old one stays as it is. */
+    if (!MoveFileExA(temp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        LOG("could not put %s in place (Windows error %lu): the file is left as it was", path, (unsigned long)GetLastError());
+        remove(temp);
+        return 0;
+    }
     return 1;
 }
 
@@ -751,13 +765,13 @@ static int find_root(void)
     return 0;
 }
 
-/* A copy of the file as it was, kept once (only when the file is about to change). */
-static void keep_original(const char* path, const char* text, long size)
+/* A copy of the file as it was, kept once (only when the file is about to change). 1: there is a copy; 0: none could be kept, so the file must not be changed. */
+static int keep_original(const char* path, const char* text, long size)
 {
     char copy[1200];
     snprintf(copy, sizeof copy, "%s.arsenal-augmenter-original", path);
     FILE* f = fopen(copy, "rb");
-    if (f) { fclose(f); return; }
+    if (f) { fclose(f); return 1; }
     /* A copy kept under the name this mod's files had before the rename (<name>.attachment-access-original) is the file as it was
      * before any patch: it is carried over, instead of the file as it is now (which may already be patched). */
     char old[1200];
@@ -766,13 +780,15 @@ static void keep_original(const char* path, const char* text, long size)
     char* older = read_file(old, &old_size);
     if (older)
     {
-        if (write_file(copy, older, (size_t)old_size)) LOG("kept %s (carried over from %s)", copy, old);
+        int kept = write_file(copy, older, (size_t)old_size);
+        if (kept) LOG("kept %s (carried over from %s)", copy, old);
         else LOG("could not keep a copy of %s: the file is left as it is", path);
         free(older);
-        return;
+        return kept;
     }
-    if (write_file(copy, text, (size_t)size)) LOG("kept %s", copy);
-    else LOG("could not keep a copy of %s: the file is left as it is", path);
+    if (write_file(copy, text, (size_t)size)) { LOG("kept %s", copy); return 1; }
+    LOG("could not keep a copy of %s: the file is left as it is", path);
+    return 0;
 }
 
 /* ---- JSON helpers ------------------------------------------------------------------------------------------------- */
@@ -1427,6 +1443,103 @@ static int camo_drop_catalogue(cJSON* root)
     return changed;
 }
 
+/* ---- 0.9.4: the LAS-22 Shear (the Helldrivers Warbond mod), the files ----------------------------------------------------------------- */
+/* HellForge gives a weapon a mod adds a copy of its base's mastery package, and its backend sells the copy what the base's package in
+ * progression-data.json sells, at the same level and price, under the copy's own ids. The Shear is a copy of the Scythe. So the Shear's High
+ * Capacity and Rapid heat sinks are added to the Scythe's package like any other attachment of this mod (kShearSinks), and the game's memory is
+ * put right at the ship (shear_tick): the two are not offered on the Scythe, and the Shear shows each heat sink once.
+ * Only with the Helldrivers Warbond mod in this session: HellForge writes the session's mods to <logs>\session-mods.json before it starts any
+ * of them. Without that mod the two are taken out of the files again; with a list that cannot be read nothing is changed. */
+/* SHEAR_FILES_BEGIN */
+#define SHEAR          0x7DE53646u     /* its loadout id */
+#define SHEAR_PACKAGE  2944163763u     /* the mastery package HellForge makes for it (the Scythe's, under the Shear's ids) */
+#define SHEAR_MOD      "giblett.helldrivers-warbond"
+#define SHEAR_STD      1450370231u     /* Standard Heatsink: its default, owned with it */
+#define SHEAR_HC       1023838150u     /* High Capacity Heatsink */
+#define SHEAR_RAPID    1393691251u     /* Rapid Heatsink */
+static const Rule kShearSinks[] = {
+    {SHEAR_HC, 0, 13, 7000},
+    {SHEAR_RAPID, 0, 24, 25000},
+};
+#define SHEAR_SINKS (sizeof kShearSinks / sizeof kShearSinks[0])
+static const uint32_t kShearSinkIds[SHEAR_SINKS] = {SHEAR_HC, SHEAR_RAPID};
+static int g_shear_on = -1;            /* the Helldrivers Warbond mod is in this session: 1 yes, 0 no, -1 not known */
+
+/* 1 when the session's list of mods (session-mods.json) names the mod, 0 when it does not, -1 when it is not such a list */
+static int session_has_mod(const char* text, const char* id)
+{
+    cJSON* root = cJSON_Parse(text);
+    const cJSON* mods = root ? cJSON_GetObjectItemCaseSensitive(root, "mods") : NULL;
+    int found = cJSON_IsArray(mods) ? 0 : -1;
+    const cJSON* m;
+    cJSON_ArrayForEach(m, mods)
+    {
+        const cJSON* name = cJSON_GetObjectItemCaseSensitive(m, "id");
+        if (cJSON_IsString(name) && name->valuestring && strcmp(name->valuestring, id) == 0) { found = 1; break; }
+    }
+    cJSON_Delete(root);
+    return found;
+}
+
+/* the Scythe's rules for this session: with the two heat sinks, or with them taken out */
+static void shear_rules(void)
+{
+    static Rule rules[24];
+    for (size_t w = 0; w < WEAPON_COUNT; w++)
+    {
+        WeaponSet* set = &kWeapons[w];
+        if (set->weapon != SCYTHE) continue;
+        if (g_shear_on == 1 && set->rule_count + SHEAR_SINKS <= sizeof rules / sizeof rules[0])
+        {
+            memcpy(rules, set->rules, set->rule_count * sizeof(Rule));
+            memcpy(rules + set->rule_count, kShearSinks, sizeof kShearSinks);
+            set->rules = rules;
+            set->rule_count += SHEAR_SINKS;
+        }
+        else if (g_shear_on == 0 && !set->hidden) { set->hidden = kShearSinkIds; set->hidden_count = SHEAR_SINKS; }
+    }
+}
+
+/* without the Helldrivers Warbond mod: the two catalogue rows go too */
+static int shear_drop_catalogue(cJSON* root)
+{
+    int changed = 0;
+    cJSON* items = cJSON_GetObjectItemCaseSensitive(root, "items");
+    if (g_shear_on != 0 || !cJSON_IsArray(items)) return 0;
+    for (cJSON* row = items->child; row;)
+    {
+        cJSON* next = row->next;
+        for (size_t i = 0; i < SHEAR_SINKS; i++)
+            if (num(row, "mixId") == (double)child_of(kShearSinkIds[i], SCYTHE))
+            {
+                cJSON_Delete(cJSON_DetachItemViaPointer(items, row));
+                changed = 1;
+                LOG("LAS-22 Shear: the Helldrivers Warbond mod is off: the catalogue row of heat sink %u is taken out", kShearSinkIds[i]);
+                break;
+            }
+        row = next;
+    }
+    return changed;
+}
+/* SHEAR_FILES_END */
+
+static void shear_init(const HfApi* api, HfMod* mod)
+{
+    const char* logs = (api->size >= offsetof(HfApi, logs_folder) + sizeof(void*) && api->logs_folder) ? api->logs_folder(mod) : NULL;
+    if (logs && logs[0] && strlen(logs) < 1000)
+    {
+        char path[1100];
+        long size = 0;
+        snprintf(path, sizeof path, "%s/session-mods.json", logs);
+        char* text = read_file(path, &size);
+        if (text) { g_shear_on = session_has_mod(text, SHEAR_MOD); free(text); }
+    }
+    shear_rules();
+    LOG("LAS-22 Shear: %s", g_shear_on == 1 ? "the Helldrivers Warbond mod is on: its heat sinks are sold at levels 13 and 24" :
+        g_shear_on == 0 ? "the Helldrivers Warbond mod is off: nothing is made for it" :
+        "this session's list of mods could not be read: nothing is changed for it");
+}
+
 static int patch_package(cJSON* root)
 {
     int changed = 0;
@@ -1474,6 +1587,7 @@ static int patch_catalogue(cJSON* root)
 {
     int changed = 0;
     changed |= camo_drop_catalogue(root);
+    changed |= shear_drop_catalogue(root);
     for (size_t i = 0; i < WEAPON_COUNT; i++) changed |= patch_catalogue_for(root, &kWeapons[i]);
     return changed;
 }
@@ -1494,9 +1608,11 @@ static int patch_file(const char* name, int (*apply)(cJSON*))
         char* out = cJSON_PrintUnformatted(root);
         if (out)
         {
-            keep_original(path, text, size);
-            changed = write_file(path, out, strlen(out));
-            LOG("%s %s", name, changed ? "changed" : "could not be written");
+            if (keep_original(path, text, size))   /* 0.9.3: with no copy of the original the file is not changed (the log said so before, and it was changed anyway) */
+            {
+                changed = write_file(path, out, strlen(out));
+                LOG("%s %s", name, changed ? "changed" : "could not be written");
+            }
             free(out);
         }
     }
@@ -1523,6 +1639,8 @@ static int g_made_done;
 static int make_record(HfMod* mod, size_t n);
 /* 0.28.5: the CE-96 Lasgun of the HELLDIVERS X DUNE warbond (see make_ce96; 0.28.6: ce96_repair puts its package id and paint slot back) */
 static uintptr_t g_ce96_record;
+static uintptr_t g_shear_record;   /* 0.9.4: the LAS-22 Shear's, each heat sink once (shear_make) */
+static void shear_tick(HfMod* mod, float dt);
 static int g_ce96_done;
 static int g_entities_ready;   /* HF_EVENT_ENTITIES_READY has come: the weapons' records can be found */
 static int make_ce96(HfMod* mod, uintptr_t* out);
@@ -1535,9 +1653,45 @@ static int modded_weapon_in_game(HfMod* mod, uint32_t weapon)
     return g_entities_ready && api->size >= offsetof(HfApi, weapon_entity) + sizeof(void*) && api->weapon_entity && api->weapon_entity(weapon) != 0;
 }
 
+/* 0.9.5: the game's "holds this item" check and the function that takes an item away. HellForge moves the game's item table to make room (its
+ * 0.6 builds) and rewrites the two places of the table in each of them, and then its own lookup by name does not know them (hf_fn_ gives NULL, so
+ * nothing below ran). They are taken by address when every other byte is the reviewed one and both read the same table. */
+/* ITEM_FN_BEGIN */
+#define AT_HAS_ITEM    0x136FB40u
+#define AT_REMOVE_ITEM 0x136F5E0u
+#define HAS_ITEM_CODE    "40 53 48 83 EC 20 48 8B D9 85 D2 74 26 44 8B 81 ?? ?? ?? ?? 33 C0 45 85 C0 74 18 4C 8D 89 ?? ?? ?? ??"
+#define REMOVE_ITEM_CODE "85 D2 0F 84 91 00 00 00 53 48 83 EC 20 44 8B 91 ?? ?? ?? ?? 45 33 DB 48 8B D9 45 8B CB 45 85 D2 74 72 48 8D 81 ?? ?? ?? ??"
+static HfFn_HasCatalogueItem g_has_item;
+static HfFn_RemoveItemAmount g_remove_item;
+static void item_functions(HfMod* mod)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    const HfApi* api = HF_API(mod);
+    g_has_item = hf_fn_HasCatalogueItem(mod);
+    g_remove_item = hf_fn_RemoveItemAmount(mod);
+    if (g_has_item && g_remove_item) return;
+    uintptr_t game = api->module_base("game.dll", NULL);
+    uint32_t h[2] = {0, 0}, r[2] = {0, 0};
+    if (game && api->code_matches(game + AT_HAS_ITEM, HAS_ITEM_CODE) && api->code_matches(game + AT_REMOVE_ITEM, REMOVE_ITEM_CODE) &&
+        api->read(game + AT_HAS_ITEM + 16, &h[0], 4) == 0 && api->read(game + AT_HAS_ITEM + 30, &h[1], 4) == 0 &&
+        api->read(game + AT_REMOVE_ITEM + 16, &r[0], 4) == 0 && api->read(game + AT_REMOVE_ITEM + 37, &r[1], 4) == 0 &&
+        h[0] == r[0] && h[1] == r[1] && h[0] && h[1] > h[0])
+    {
+        g_has_item = (HfFn_HasCatalogueItem)(game + AT_HAS_ITEM);
+        g_remove_item = (HfFn_RemoveItemAmount)(game + AT_REMOVE_ITEM);
+        LOG("the game's item functions are taken by address (HellForge moved the item table: its count is at +%X, its index at +%X)", h[0], h[1]);
+        return;
+    }
+    LOG("the game's item functions are not the reviewed ones (check +%X/+%X, take away +%X/+%X)", h[0], h[1], r[0], r[1]);
+}
+/* ITEM_FN_END */
+
 static void own_free(HfMod* mod)
 {
-    HfFn_HasCatalogueItem has = hf_fn_HasCatalogueItem(mod);
+    item_functions(mod);
+    HfFn_HasCatalogueItem has = g_has_item;
     HfFn_AddItemAmount add = hf_fn_AddItemAmount(mod);
     void* account = hf_global_ProgressionManager(mod);
     if (!has || !add || !account) { g_owned_done = 1; LOG("the game's item functions are not the reviewed ones: nothing owned"); return; }
@@ -2307,6 +2461,8 @@ static void tick(HfMod* mod, float dt, void* user)
 {
     (void)user;
     trace_key();
+    xb_tick(mod);
+    xp_snd_drain(mod);
     if (g_dump_req) { InterlockedExchange(&g_dump_req, 0); dump_attachment_items(mod); }
     ce96_repair(mod, dt);
     records_tick(mod, dt);
@@ -2348,6 +2504,7 @@ static void tick(HfMod* mod, float dt, void* user)
     camo_resync(mod, dt);
     paint_diag(mod, dt);
     sightliner_scrub(mod, dt);
+    shear_tick(mod, dt);
     level1_tick(mod, dt);
     hide_tick(mod, dt);
     if (!g_risk_done && HF_API(mod)->size >= offsetof(HfApi, load_package) + sizeof(void*))
@@ -2458,6 +2615,7 @@ static void mastery_probe(HfMod* mod)
 static uintptr_t MasteryDetour(uint32_t weapon)
 {
     uintptr_t r = g_next_mastery(weapon);
+    if (weapon == SHEAR && r && g_shear_record) { TRACE("MasteryPackageOf(%u) -> %p (this mod's Shear record)", weapon, (void*)g_shear_record); return g_shear_record; }
     if (weapon == CE96 && g_ce96_record) { TRACE("MasteryPackageOf(%u) -> %p (this mod's CE-96 record)", weapon, (void*)g_ce96_record); return g_ce96_record; }
     if (r || !weapon) { TRACE("MasteryPackageOf(%u) -> %p (game's own)", weapon, (void*)r); return r; }
     for (size_t i = 0; i < sizeof kNewPackages / sizeof kNewPackages[0] && i < 32; i++)
@@ -2488,7 +2646,7 @@ static void sl_list(const char* tag, const uint8_t* p, uint32_t n, size_t stride
     }
     LOG("%s (%u):%s", tag, n, line);
 }
-static int sl_filter(HfMod* mod, uintptr_t level, uintptr_t ptr_at, uintptr_t cnt_at, size_t stride, size_t id_at, const uint32_t* banned, size_t nb, uint32_t L, const char* what)
+static int sl_filter(HfMod* mod, uintptr_t level, uintptr_t ptr_at, uintptr_t cnt_at, size_t stride, size_t id_at, const uint32_t* banned, size_t nb, uint32_t L, const char* what, const char* who)
 {
     uint64_t ptr = 0;
     uint32_t cnt = 0;
@@ -2503,7 +2661,7 @@ static int sl_filter(HfMod* mod, uintptr_t level, uintptr_t ptr_at, uintptr_t cn
         memcpy(&id, copy + (size_t)i * stride + id_at, 4);
         int drop = 0;
         for (size_t b = 0; b < nb; b++) if (id == banned[b]) drop = 1;
-        if (drop) { LOG("Sightliner level %u: %s %u taken out", L + 1, what, id); continue; }
+        if (drop) { LOG("%s level %u: %s %u taken out", who, L + 1, what, id); continue; }
         if (keep != i) memcpy(copy + (size_t)keep * stride, copy + (size_t)i * stride, stride);
         keep++;
     }
@@ -2511,7 +2669,7 @@ static int sl_filter(HfMod* mod, uintptr_t level, uintptr_t ptr_at, uintptr_t cn
     memset(copy + (size_t)keep * stride, 0, (size_t)(cnt - keep) * stride);
     /* in place, in the array the game allocated: 0.21.20 to 0.21.22 pointed the level at memory of this mod's own, which the game
      * then tried to free when it closed (a crash at every exit). The entries are moved down and the count lowered. */
-    if (HF_API(mod)->write((uintptr_t)ptr, copy, (size_t)cnt * stride) != 0 || HF_API(mod)->write(level + cnt_at, &keep, 4) != 0) LOG("Sightliner level %u: the %s array could not be written", L + 1, what);
+    if (HF_API(mod)->write((uintptr_t)ptr, copy, (size_t)cnt * stride) != 0 || HF_API(mod)->write(level + cnt_at, &keep, 4) != 0) LOG("%s level %u: the %s array could not be written", who, L + 1, what);
     free(copy);
     return 1;
 }
@@ -2577,8 +2735,8 @@ static void sightliner_scrub(HfMod* mod, float dt)
     {
         uintptr_t lv = (uintptr_t)levels + (uintptr_t)L * LEVEL_BYTES;
         /* the 2x Tube Red Dot Scope of Authority gives the Sightliner as a level 22 reward stays: only the Counter Sniper's unlock goes */
-        changed |= sl_filter(mod, lv, 0x828, 0x830, REWARD_BYTES, 4, banned_rewards, 1, L, "reward");
-        changed |= sl_filter(mod, lv, 0x838, 0x840, UNLOCK_BYTES, 0, banned, 2, L, "unlock");
+        changed |= sl_filter(mod, lv, 0x828, 0x830, REWARD_BYTES, 4, banned_rewards, 1, L, "reward", "Sightliner");
+        changed |= sl_filter(mod, lv, 0x838, 0x840, UNLOCK_BYTES, 0, banned, 2, L, "unlock", "Sightliner");
     }
     /* the first pass cleans the record that exists; the pass after it finds nothing when the record Scope of Authority made from it is clean */
     int last = (g_sl_passes >= 2 && !changed) || g_sl_passes >= SL_MAX_PASSES;
@@ -3049,8 +3207,8 @@ static void CommitDetour(uintptr_t loadout, uint32_t push)
 /* The mission equipment screen (presenter 14) keeps a weapon lineup of its own: for each of up to 4 players a record of
  * 0x9F0 bytes at screen+0x10, the record in use named by screen+0x27D0, holding the primary at +0x10, the secondary at +0x70
  * and the throwable at +0xD0 (game.dll+0x1470740, its exit routine, hands them to the game's slot setter, and crashes when
- * the primary is a secondary). After a secondary was customized the primary of that record holds the secondary. It is put
- * back to the profile's primary, while the screen is open (when the screen is known) and when it closes. */
+ * the primary is a secondary). After a secondary was customized the primary of that record holds the secondary. The whole
+ * entry (the id and its attachments: le_repair) is put back to the profile's primary, while the screen is open (when the screen is known) and when it closes. */
 typedef void (*ScreenExitFn)(uintptr_t);
 static ScreenExitFn g_next_exit;
 static uintptr_t g_screen;
@@ -3094,6 +3252,20 @@ typedef void (*ColourFn)(uintptr_t element, const float* rgb);
 static uint32_t g_lv_id[MAX_LEVELS], g_lv_val[MAX_LEVELS];
 static int g_lv_n;
 static int g_lv_ok;   /* 0.28.8: the profile was read at least once */
+/* SHEAR_PROFILE_BEGIN */
+static uint32_t g_shear_bought;   /* 0.9.4: a bit for each of kShearSinks the profile holds: bought (heldItems), or granted with its level in the launcher */
+static void shear_profile(const cJSON* entry)
+{
+    double through = num(entry, "grantedThrough");
+    const cJSON* e;
+    for (size_t i = 0; i < SHEAR_SINKS; i++)
+    {
+        if (through >= kShearSinks[i].level) g_shear_bought |= 1u << i;
+        cJSON_ArrayForEach(e, cJSON_GetObjectItemCaseSensitive(entry, "heldItems"))
+            if (cJSON_IsNumber(e) && e->valuedouble == (double)child_of(kShearSinks[i].card, SHEAR)) g_shear_bought |= 1u << i;
+    }
+}
+/* SHEAR_PROFILE_END */
 static ULONGLONG g_lv_at;
 
 /* The profile's package levels, read again at most every 5 s. */
@@ -3132,9 +3304,11 @@ static void refresh_levels(void)
     }
     /* 0.28.8: the levels HellForge keeps for the weapons mods add (the CE-96 Lasgun) are in modPackageProgress */
     const cJSON* modlist = prog ? cJSON_GetObjectItemCaseSensitive((cJSON*)prog, "modPackageProgress") : NULL;
+    if (prog && list) g_shear_bought = 0;
     cJSON_ArrayForEach(e, modlist)
     {
         double id = num(e, "id32"), lv = num(e, "level");
+        if (id == (double)SHEAR_PACKAGE) shear_profile(e);
         if (id < 0 || lv < 0 || n >= MAX_LEVELS) continue;
         g_lv_id[n] = (uint32_t)id; g_lv_val[n] = (uint32_t)lv; n++;
     }
@@ -3380,6 +3554,13 @@ static void level1_tick(HfMod* mod, float dt)
         g_l1_jobs[g_l1_n].weapon = CE96;
         g_l1_jobs[g_l1_n++].status = 0;
     }
+    if (g_shear_on != 1 || !l1_in_arsenal(SHEAR)) absent++;   /* 0.9.4 */
+    else if (g_l1_n < L1_MAX && package_level(SHEAR_PACKAGE) < 1)
+    {
+        g_l1_jobs[g_l1_n].package = SHEAR_PACKAGE;
+        g_l1_jobs[g_l1_n].weapon = SHEAR;
+        g_l1_jobs[g_l1_n++].status = 0;
+    }
     begun = 1;
     if (absent) LOG("level 1: %d weapon(s) are not in the game this session (the mod that adds them is off): they are left alone", absent);
     if (fresh) LOG("level 1: %d package(s) were added to the catalogue by this launch: the backend does not have them yet, so they get level 1 from the next launch (restart HellForge once)", fresh);
@@ -3393,6 +3574,205 @@ static void level1_tick(HfMod* mod, float dt)
 }
 
 
+
+/* ---- 0.9.4: the LAS-22 Shear (the Helldrivers Warbond mod), in the game ---------------------------------------------------------------- */
+/* HellForge puts the Shear's three heat sinks among its level 1 rewards (the Helldrivers Warbond mod lists them as attachments of a mod), and that
+ * mod, whose record the lookup gives, adds the same three to level 1 once more: the customize screen shows each twice, all free. The lookup
+ * (MasteryDetour) is made to return a copy of that record in which every item is named once and the High Capacity and the Rapid are only what
+ * their level sells (kShearSinks, from the Scythe's package in the file). Every other entry is copied as it is. The record is made again when the
+ * lookup gives another one (that mod's own is made some seconds after the ship is reached). When the record sells neither yet (the launch
+ * that put them in the file: the backend read it before), the doubles go and nothing else is changed. */
+/* SHEAR_GAME_BEGIN */
+#define SHEAR_ENTRIES   64u        /* rewards, and unlocks, of one level at most */
+#define SHEAR_REMAKES   8
+#define SHEAR_SLOT      5u         /* the magazine's slot */
+#define SHEAR_TRIES     5
+static uintptr_t g_shear_donor;
+static int g_shear_sells;          /* the record sells both: they are locked until they are bought */
+static int g_shear_made;
+
+static int shear_make(HfMod* mod, uintptr_t donor, uintptr_t* out, int* sells)
+{
+    static const uint32_t kScytheSinks[3] = {4090552121u /* Standard */, 4191776064u /* High Capacity */, 2272725875u /* High Dissipation */};
+    const HfApi* api = HF_API(mod);
+    uint8_t root[112];
+    uint64_t levels = 0;
+    uint32_t weapon = 0, nl = 0;
+    if (api->read(donor, root, sizeof root) != 0) return 0;
+    memcpy(&weapon, root + 0xC, 4);
+    memcpy(&levels, root + 0x60, 8);
+    memcpy(&nl, root + 0x68, 4);
+    if (weapon != SHEAR || !levels || !nl || nl > 64) { LOG("LAS-22 Shear: its record is not the layout read (weapon %08X, %u level(s)): nothing changed", (unsigned)weapon, nl); return 0; }
+    const size_t per_level = LEVEL_BYTES + SHEAR_ENTRIES * (REWARD_BYTES + UNLOCK_BYTES);
+    uint8_t* block = (uint8_t*)calloc(1, sizeof root + (size_t)nl * per_level);
+    if (!block) return 0;
+    uint8_t* lvl = block + sizeof root;
+    uint8_t* arrays = lvl + (size_t)nl * LEVEL_BYTES;
+    uint32_t sink[SHEAR_SINKS], gone[3];
+    for (size_t i = 0; i < SHEAR_SINKS; i++) sink[i] = child_of(kShearSinks[i].card, SHEAR);
+    for (size_t i = 0; i < 3; i++) gone[i] = child_of(kScytheSinks[i], SHEAR);
+    /* what it sells of the two */
+    uint32_t sold = 0;
+    for (uint32_t L = 0; L < nl; L++)
+    {
+        uint64_t up = 0;
+        uint32_t nu = 0;
+        uint8_t* d = lvl + (size_t)L * LEVEL_BYTES;
+        if (api->read((uintptr_t)levels + (uintptr_t)L * LEVEL_BYTES, d, LEVEL_BYTES) != 0) { free(block); LOG("LAS-22 Shear: level %u could not be read: nothing changed", L + 1); return 0; }
+        memcpy(&up, d + 0x838, 8);
+        memcpy(&nu, d + 0x840, 4);
+        for (uint32_t i = 0; up && i < nu && i < SHEAR_ENTRIES; i++)
+        {
+            uint32_t id = 0;
+            if (api->read((uintptr_t)up + (uintptr_t)i * UNLOCK_BYTES, &id, 4) != 0) break;
+            for (size_t s = 0; s < SHEAR_SINKS; s++) if (id == sink[s] && L + 1 == (uint32_t)kShearSinks[s].level) sold |= 1u << s;
+        }
+    }
+    int all = sold == (1u << SHEAR_SINKS) - 1u;
+    static uint32_t seen[2048];
+    size_t nseen = 0, doubles = 0, unfree = 0, kept = 0;
+    for (uint32_t L = 0; L < nl; L++)
+    {
+        uint8_t* d = lvl + (size_t)L * LEVEL_BYTES;
+        uint8_t* to[2] = {arrays + (size_t)L * SHEAR_ENTRIES * (REWARD_BYTES + UNLOCK_BYTES), NULL};
+        to[1] = to[0] + SHEAR_ENTRIES * REWARD_BYTES;
+        for (int pass = 0; pass < 2; pass++)
+        {
+            const size_t stride = pass ? UNLOCK_BYTES : REWARD_BYTES, id_at = pass ? 0 : 4, ptr_at = pass ? 0x838 : 0x828, cnt_at = pass ? 0x840 : 0x830;
+            uint64_t ptr = 0;
+            uint32_t cnt = 0, n = 0;
+            memcpy(&ptr, d + ptr_at, 8);
+            memcpy(&cnt, d + cnt_at, 4);
+            if (cnt > SHEAR_ENTRIES) { free(block); LOG("LAS-22 Shear: level %u has %u entries: nothing changed", L + 1, cnt); return 0; }
+            for (uint32_t i = 0; ptr && i < cnt; i++)
+            {
+                uint8_t e[UNLOCK_BYTES];
+                uint32_t id;
+                int drop = 0;
+                if (api->read((uintptr_t)ptr + (uintptr_t)i * stride, e, stride) != 0) { free(block); LOG("LAS-22 Shear: level %u's entries could not be read: nothing changed", L + 1); return 0; }
+                memcpy(&id, e + id_at, 4);
+                for (size_t s = 0; s < 3; s++) if (id == gone[s]) drop = 1;                                  /* the Scythe's */
+                for (size_t s = 0; s < SHEAR_SINKS && !pass && all; s++) if (id == sink[s] && !drop) drop = 2;   /* free, and sold at a later level */
+                for (size_t s = 0; s < nseen && !drop; s++) if (seen[s] == id) drop = 3;
+                if (drop == 2) unfree++;
+                if (drop == 3) doubles++;
+                if (drop) continue;
+                if (nseen < sizeof seen / sizeof seen[0]) seen[nseen++] = id;
+                memcpy(to[pass] + (size_t)n * stride, e, stride);
+                n++;
+            }
+            kept += n;
+            ptr = n ? (uint64_t)(uintptr_t)to[pass] : 0;
+            memcpy(d + ptr_at, &ptr, 8);
+            memcpy(d + cnt_at, &n, 4);
+        }
+    }
+    uint64_t lp = (uint64_t)(uintptr_t)lvl;
+    memcpy(root + 0x60, &lp, 8);
+    memcpy(block, root, sizeof root);
+    *out = (uintptr_t)block;
+    *sells = all;
+    LOG("LAS-22 Shear: its record made again (package %u, %u levels): %zu entries, %zu double(s) and %zu free High Capacity or Rapid taken out; %s",
+        *(uint32_t*)root, nl, kept, doubles, unfree, all ? "both are sold at their level" : "they are not in the file the game was served yet: restart HellForge once");
+    return 1;
+}
+
+/* The two heat sinks the profile has not bought are taken back (HellForge holds a mod's attachments with their weapon), once a session, by
+ * the call HellForge itself makes for the items of a mod that is taken out. The backend does not count them as held when it sells them, and it is not told. */
+static void shear_take_back(HfMod* mod)
+{
+    static uint32_t done;
+    static int tries;
+    void* account = hf_global_ProgressionManager(mod);
+    if (done == (1u << SHEAR_SINKS) - 1u || !account) return;
+    item_functions(mod);
+    HfFn_HasCatalogueItem has = g_has_item;
+    HfFn_RemoveItemAmount take = g_remove_item;
+    if (!has || !take) { done = (1u << SHEAR_SINKS) - 1u; LOG("LAS-22 Shear: its heat sinks could not be taken back (no item functions): they stay free this session"); return; }
+    refresh_levels();
+    if (!g_lv_ok) return;
+    tries++;
+    for (size_t i = 0; i < SHEAR_SINKS; i++)
+    {
+        uint32_t bit = 1u << i, id = child_of(kShearSinks[i].card, SHEAR);
+        if (done & bit) continue;
+        if (g_shear_bought & bit) { done |= bit; LOG("LAS-22 Shear: heat sink %u is the player's: kept", kShearSinks[i].card); continue; }
+        if (!has(account, id))
+        {
+            if (tries > 1) { done |= bit; LOG("LAS-22 Shear: heat sink %u is locked until it is bought (level %d, %d requisition)", kShearSinks[i].card, (int)kShearSinks[i].level, (int)kShearSinks[i].cost); }
+            continue;
+        }
+        if (tries > SHEAR_TRIES) { done |= bit; LOG("LAS-22 Shear: heat sink %u could not be taken back: it stays free this session", kShearSinks[i].card); continue; }
+        take(account, id, 1);
+    }
+}
+
+/* a heat sink the player does not hold, fitted from before: the Standard takes its place */
+static void shear_fitted(HfMod* mod)
+{
+    static int tries;
+    const HfApi* api = HF_API(mod);
+    if (api->size < offsetof(HfApi, set_item_pick) + sizeof(void*) || !api->item_pick || !api->set_item_pick) return;
+    HfFn_HasCatalogueItem has = g_has_item;
+    void* account = hf_global_ProgressionManager(mod);
+    uint32_t now = api->item_pick(mod, SHEAR, SHEAR_SLOT);
+    if (!has || !account || !now) return;
+    if ((now != SHEAR_HC && now != SHEAR_RAPID) || has(account, child_of(now, SHEAR))) { tries = 0; return; }
+    if (tries >= SHEAR_TRIES) return;
+    int rc = api->set_item_pick(mod, SHEAR, SHEAR_SLOT, SHEAR_STD);
+    if (++tries == 1 || tries == SHEAR_TRIES) LOG("LAS-22 Shear: heat sink %u is fitted but not bought: the Standard asked for (%d time(s), HellForge answered %d)", now, tries, rc);
+}
+
+/* the two entries out of the record of the Scythe, or of another copy of it: they are in its package for the Shear's sake only */
+static void shear_scrub(HfMod* mod, uint32_t weapon, const char* who)
+{
+    uintptr_t rec = g_next_mastery(weapon);
+    uint8_t root[112];
+    uint64_t levels = 0;
+    uint32_t nl = 0, ids[SHEAR_SINKS];
+    if (!rec || HF_API(mod)->read(rec, root, sizeof root) != 0) return;
+    memcpy(&levels, root + 0x60, 8);
+    memcpy(&nl, root + 0x68, 4);
+    if (!levels || !nl || nl > 64) return;
+    for (size_t i = 0; i < SHEAR_SINKS; i++) ids[i] = child_of(kShearSinks[i].card, weapon);
+    for (uint32_t L = 0; L < nl; L++) sl_filter(mod, (uintptr_t)levels + (uintptr_t)L * LEVEL_BYTES, 0x838, 0x840, UNLOCK_BYTES, 0, ids, SHEAR_SINKS, L, "unlock", who);
+}
+
+static void shear_tick(HfMod* mod, float dt)
+{
+    static float wait;
+    static int in_arsenal = -1, ran;
+    if (!g_next_mastery || !g_entities_ready) return;
+    wait -= dt;
+    if (wait > 0) return;
+    ran += 1;
+    wait = ran < 120 ? 1.0f : 5.0f;
+    shear_scrub(mod, SCYTHE, "Scythe");
+    if (modded_weapon_in_game(mod, PARTISAN)) shear_scrub(mod, PARTISAN, "Partisan");
+    if (g_shear_on != 1) return;
+    if (in_arsenal != 1)
+    {
+        /* the lookup faults on an id the game has no weapon for: only with the Shear in the session's list of weapons */
+        char run[1000];
+        if (in_arsenal == 0 || !l1_find_run(run, sizeof run) || !l1_load_arsenal(run)) return;
+        in_arsenal = l1_in_arsenal(SHEAR);
+        if (!in_arsenal) { LOG("LAS-22 Shear: it is not in the game this session: nothing is made for it"); return; }
+    }
+    uintptr_t donor = g_next_mastery(SHEAR);
+    if (donor && donor != g_shear_donor && g_shear_made < SHEAR_REMAKES)
+    {
+        uintptr_t rec = 0;
+        int sells = 0;
+        g_shear_donor = donor;
+        g_shear_made++;
+        if (shear_make(mod, donor, &rec, &sells)) { g_shear_sells = sells; g_shear_record = rec; }
+        else { g_shear_sells = 0; g_shear_record = 0; }
+    }
+    if (!g_shear_record || !g_shear_sells) return;
+    shear_take_back(mod);
+    shear_fitted(mod);
+}
+/* SHEAR_GAME_END */
 
 /* ---- 0.28.10: level 1 before the game reads the profile ---------------------------------------------------------------------------- */
 /* The game reads the profile once a session, in a burst of requests (GET /Progression and the others) that starts about half a second after
@@ -3420,7 +3800,7 @@ static int g_e1_port;
 
 static int l1_mod_item(uint32_t weapon)   /* a weapon a mod adds: it is asked for only when HellForge's list names it */
 {
-    return weapon == 0x027DEC44u /* P-44 Mist */ || weapon == 0x5473151Cu /* LAS-23 Falchion */ || weapon == CE96;
+    return weapon == 0x027DEC44u /* P-44 Mist */ || weapon == 0x5473151Cu /* LAS-23 Falchion */ || weapon == CE96 || weapon == SHEAR;
 }
 static void l1_stamp(char* out, size_t cap)
 {
@@ -3523,6 +3903,13 @@ static DWORD WINAPI l1_early_worker(LPVOID unused)
         }
         InterlockedExchange(&g_e1_listed, listed);
         if (listed) l1_early_post(1);
+        /* 0.9.4: the Helldrivers Warbond mod writes the Shear into the list itself, some time after the list is first complete */
+        for (int i = 0; listed && i < g_e1_n; i++)
+        {
+            if (g_e1_jobs[i].weapon != SHEAR || !g_e1_jobs[i].skip) continue;
+            for (int poll = 0; poll < L1E_POLLS && g_e1_jobs[i].skip; poll++) { Sleep(15); l1_registry_marks(); }
+            if (!g_e1_jobs[i].skip) l1_early_post(1);
+        }
     }
     InterlockedExchange(&g_e1_state, 2);
     return 0;
@@ -3618,6 +4005,15 @@ static void level1_early(HfMod* mod, float dt)
         memset(j, 0, sizeof *j);
         j->package = CE96_PACKAGE;
         j->weapon = CE96;
+        j->mod_item = 1;
+    }
+    if (g_shear_on == 1 && package_level(SHEAR_PACKAGE) >= 1) have++;   /* 0.9.4 */
+    else if (g_shear_on == 1 && g_e1_n < L1_MAX)
+    {
+        L1Early* j = &g_e1_jobs[g_e1_n++];
+        memset(j, 0, sizeof *j);
+        j->package = SHEAR_PACKAGE;
+        j->weapon = SHEAR;
         j->mod_item = 1;
     }
     if (g_e1_n == 0)
@@ -3747,6 +4143,18 @@ static int frame_allows(uintptr_t mgr)
     }
     return g_frame != FRAME_SHIFTED;
 }
+/* The game calls the badge's code with "shown" 0 for two reasons: a card is given a new item that has no badge, or the page is emptied (the
+ * item page's other callers, 0x18CC69C and 0x18CDC50), when the card still holds the last page's item. Only the first may be turned into
+ * a badge: an emptied card is used again, and a throwable's fill (category 4) never calls this code, so a badge left on it would stay on
+ * the grenade's card. The two fills are told by where they return to. */
+#define CARD_FILL_RETURN_A 0x18CB0C6u
+#define CARD_FILL_RETURN_B 0x18CB905u
+static int card_is_filled(void* const* frames, int n, uintptr_t game)
+{
+    for (int i = 0; i < n; i++)
+        if ((uintptr_t)frames[i] == game + CARD_FILL_RETURN_A || (uintptr_t)frames[i] == game + CARD_FILL_RETURN_B) return 1;
+    return 0;
+}
 typedef void (*CardFn)(uintptr_t card, uint8_t shown);
 static CardFn g_next_card;
 static void CardDetour(uintptr_t card, uint8_t shown)
@@ -3791,6 +4199,14 @@ static void CardDetour(uintptr_t card, uint8_t shown)
             /* the game calls the card with "shown" 0 for every one of these (it hides the badge); 1 is what a primary gets */
             if (usable && !shown && level > 0)
             {
+                void* frames[8];
+                int count = (int)RtlCaptureStackBackTrace(0, 8, frames, NULL);
+                if (!card_is_filled(frames, count, g_game_base))
+                {
+                    static volatile LONG emptied;
+                    if (emptied < 12 && InterlockedIncrement(&emptied) <= 12) LOG("card level: weapon %u's card is being emptied: its level is hidden", item);
+                    break;
+                }
                 shown = 1;
                 static volatile LONG forced;
                 if (forced < 12 && InterlockedIncrement(&forced) <= 12) LOG("card level: weapon %u shown (LVL %d)", item, level);
@@ -4888,6 +5304,7 @@ static void game_loaded(HfMod* mod, HfEvent event, void* user)
      * categories and Stratagem Sorter both check the first bytes of 0x143CAD0 before they regroup the picker, and a hook there makes that
      * check fail, so the stratagem menu keeps its vanilla headings. */
     if (hf_hook_WorldSpawnUnit(mod, SpawnDetour, &g_next_spawn, 0) != 0) LOG("the unit spawn call could not be hooked: no unit ids in the trace");
+    xp_snd_install(mod);
     hook_checked(mod, 0x6EB330u, "40 57 41 56 48 83 EC 28 83 39 00 8B FA 4C 8B F1 0F 84", (void*)PaintEntryDetour, (void**)&g_next_pentry, "trace: paint entry");
     hook_checked(mod, 0x749DD0u, "48 89 5C 24 10 4C 89 44 24 18 55 56 57 41 54 41 55 41 56 41 57 48 83 EC 20", (void*)PaintApplyDetour, (void**)&g_next_paint, "trace: paint apply");
     hook_checked(mod, 0x50EEE0u, "40 53 55 48 81 EC F8 00 00 00 48 8B 05", (void*)WeaponDataDetour, (void**)&g_next_wdata, "trace: weapon data");
@@ -5083,11 +5500,101 @@ static void watch_screens(void)
         lines++;
         LOG("screen: presenter %u, menu top %u (was %u, %u)", presenter, top, last_presenter, last_top);
     }
+    xb_on_screen(presenter, last_presenter);
     last_presenter = presenter;
     last_top = top;
     if (g_presenter == 14 && presenter != 14) g_screen = 0;
     g_presenter = presenter;
 }
+
+/* ==== LE BEGIN: a weapon's whole entry in the lineup ==============================================================================
+ * An entry is 0x60 bytes: +0 the item id, +4 ten slot numbers (-1: unused), +0x2C the ten attachment ids, +0x54 three more words. When the game
+ * leaves a secondary in the primary place, the whole entry is the secondary's. Putting back only the id left the primary with the secondary's
+ * attachments: the mission started with them, and on the return to the ship the primary's own attachment packages were unloaded before the ship
+ * was built (the purple question mark in place of the Sweeper's half choke). So the whole entry is replaced, with what the game's own lookup
+ * gives for the primary: game.dll+0x1036740(customizations, out, item id), which the game's loadout setter (game.dll+0x13656F0) uses too. */
+#define LE_SIZE        0x60u
+#define LE_SLOTS       10
+#define LE_LOOKUP_RVA  0x1036740u
+#define LE_LOOKUP_SIG  "66 0F 6F 05 ?? ?? ?? ?? 33 C0 0F 57 C9 4C 8B D1 0F 11 42 04 0F 11 42 14 66 0F D6 42 24"
+#define LE_CUSTOM_SLOT 0x347CEF8u    /* read64(game.dll + this) + LE_CUSTOM_OFF = the saved customizations: 0x200 records of 0x94 bytes, the item id first */
+#define LE_CUSTOM_OFF  0x178A4ECu
+#define LE_RECORDS     0x200u
+#define LE_RECORD      0x94u
+#define LE_PLAYERS     0x347CE50u    /* read64(game.dll + this) = the players' loadouts: 0x1690 bytes each, the primary's entry at +0xA28 (only read, for the log) */
+typedef void* (*LeLookupFn)(uintptr_t customizations, void* out, uint32_t item);
+#ifndef LE_CALL_LOOKUP
+#define LE_CALL_LOOKUP(c, out, item) ((LeLookupFn)(g_game_base + LE_LOOKUP_RVA))((c), (out), (item))
+#endif
+typedef struct { uint32_t id, slot[LE_SLOTS], item[LE_SLOTS], more[3]; } LineupEntry;
+_Static_assert(sizeof(LineupEntry) == LE_SIZE, "a lineup entry is 0x60 bytes");
+
+static void le_text(const LineupEntry* e, char* out, size_t size)
+{
+    size_t n = (size_t)snprintf(out, size, "%08X [", e->id);
+    for (int i = 0; i < LE_SLOTS && n + 16 < size; i++)
+        if (e->slot[i] != 0xFFFFFFFFu) n += (size_t)snprintf(out + n, size - n, " %u:%08X", e->slot[i], e->item[i]);
+    if (n + 3 < size) snprintf(out + n, size - n, " ]");
+}
+
+static void le_log(const char* what, uintptr_t at)
+{
+    LineupEntry e;
+    char text[260];
+    if (HF_API(g_mod)->read(at, &e, sizeof e) != 0) { LOG("lineup entry: %s: could not be read", what); return; }
+    le_text(&e, text, sizeof text);
+    LOG("lineup entry: %s: %s", what, text);
+}
+
+/* the primary's entry as the game would write it. 0: not possible (the code is not the reviewed one, or the weapon has no saved customization) */
+static int le_build(uint32_t item, LineupEntry* out)
+{
+    const HfApi* api = HF_API(g_mod);
+    uintptr_t base = read_pointer(g_game_base + LE_CUSTOM_SLOT), table;
+    uint32_t id = 0, i;
+    if (!base || !item) return 0;
+    table = base + LE_CUSTOM_OFF;
+    if (!api->code_matches(g_game_base + LE_LOOKUP_RVA, LE_LOOKUP_SIG)) return 0;
+    for (i = 0; i < LE_RECORDS; i++)
+    {
+        if (api->read(table + (uintptr_t)i * LE_RECORD, &id, 4) != 0) return 0;   /* the lookup reads the same records: all of them have to be readable */
+        if (id == item) break;
+    }
+    if (i == LE_RECORDS) return 0;
+    memset(out, 0, sizeof *out);
+    LE_CALL_LOOKUP(table, out, item);
+    return out->id == item;
+}
+
+/* 2: the whole entry was replaced; 1: only its id (as before 0.9.2's repair); 0: nothing */
+static int le_repair(uintptr_t at, uint32_t item)
+{
+    const HfApi* api = HF_API(g_mod);
+    LineupEntry good, now;
+    le_log("the primary place before the repair", at);
+    if (le_build(item, &good) && api->write(at, &good, sizeof good) == 0 &&
+        api->read(at, &now, sizeof now) == 0 && memcmp(&now, &good, sizeof good) == 0)
+    {
+        le_log("the primary place after the repair", at);
+        return 2;
+    }
+    if (api->write(at, &item, 4) != 0) return 0;
+    LOG("lineup entry: only the id of %08X could be put back: its attachments may be the secondary's", item);
+    return 1;
+}
+
+/* the local player's entry in the game's own loadouts, for the log only */
+static void le_log_player(const char* when)
+{
+    const HfApi* api = HF_API(g_mod);
+    uintptr_t players = read_pointer(g_game_base + LE_PLAYERS);
+    uint32_t count = 0;
+    char what[96];
+    if (!players || api->read(players + 0x2D200u, &count, 4) != 0 || count != 1) return;   /* solo: one player */
+    snprintf(what, sizeof what, "the game's loadout, primary (%s)", when);
+    le_log(what, players + 0xA28u);
+}
+/* ==== LE END ================================================================================================================= */
 
 static int fix_screen(uintptr_t screen, const char* when)
 {
@@ -5106,8 +5613,10 @@ static int fix_screen(uintptr_t screen, const char* when)
     }
     if (!p || category(p) != 3 || !t || category(t) != 4) return 0;
     if (!profile_weapons(pw) || !pw[0] || category(pw[0]) != 1) return 0;
-    if (HF_API(g_mod)->write(rec + 0x10, &pw[0], 4) != 0) return 0;
-    LOG("screen lineup (%s): the secondary %08X in the primary place is replaced by the primary %08X", when, p, pw[0]);
+    le_log_player("before the repair");
+    int whole = le_repair(rec + 0x10, pw[0]);
+    if (!whole) return 0;
+    LOG("screen lineup (%s): the secondary %08X in the primary place is replaced by the primary %08X%s", when, p, pw[0], whole == 2 ? ", with its own attachments" : " (the id only)");
     return 1;
 }
 
@@ -5139,6 +5648,11 @@ static void ScreenExitDetour(uintptr_t screen)
 {
     g_screen = screen;
     fix_screen(screen, "closing");
+    {
+        uint32_t index = 99;
+        if (HF_API(g_mod)->read(screen + 0x27D0, &index, 4) == 0 && index < 4) le_log("the primary place as the screen closes", screen + (uintptr_t)index * 0x9F0u + 0x10);
+    }
+    le_log_player("as the screen closes");
     g_next_exit(screen);
     loadout_changed();
 }
@@ -5227,7 +5741,7 @@ static void weapon_held(HfMod* mod, const HfWeaponEvent* event, void* user)
                 if (outside++ < 6) HF_API(mod)->log(mod, "weapon %u held outside a mission (game state %u): not counted", kNewPackages[n].weapon, state);
                 continue;
             }
-            if (!g_drawn[n]) HF_API(mod)->log(mod, "weapon %u held in the mission: its package will be reported (selection %u)", kNewPackages[n].weapon, event->selection);
+            if (!g_drawn[n]) HF_API(mod)->log(mod, "weapon %u held in the mission (selection %u): noted, for a report whose loadout is not known", kNewPackages[n].weapon, event->selection);
             g_drawn[n] = ++g_draw_seq;
         }
 }
@@ -5247,6 +5761,7 @@ static void mission_started(HfMod* mod, const HfStateEvent* event, void* user)
     memset(g_drawn, 0, sizeof g_drawn);
     g_draw_seq = 0;
     HF_API(mod)->log(mod, "mission started: the held-weapon marks are cleared");
+    xb_on_mission(mod, 0);
 }
 
 static void mission_ended(HfMod* mod, const HfStateEvent* event, void* user)
@@ -5255,6 +5770,7 @@ static void mission_ended(HfMod* mod, const HfStateEvent* event, void* user)
     memset(g_drawn, 0, sizeof g_drawn);
     g_draw_seq = 0;
     HF_API(mod)->log(mod, "mission over: the held-weapon marks are cleared");
+    xb_on_mission(mod, 1);
 }
 
 /* The game adds the primary's package to the report only when the primary's weapon data names one (the dword at +0x12FC of
@@ -5291,9 +5807,66 @@ static uint32_t primary_package(uint32_t id)
  *    package. A report that had nothing at position 0 and got an entry at position 1 was sent as progressedPackages:
  *    [[null, {secondary}]] (the CE-96 with the SOCOM: neither was paid; the backend reads only the objects directly in the
  *    list);
- *  - exactly one secondary is paid, the secondary of kNewPackages (never one of the pack's primaries, never the loadout's primary)
- *    that the local Helldiver held last while the game was in the mission (g_drawn); a weapon only carried, equipped, or
- *    previewed in the ship is not paid. A primary swapped to in the mission is not paid (only the loadout's primary is). */
+ *  - exactly one secondary is paid to each player: the one EQUIPPED, from that player's own loadout in the game's loadout records
+ *    (report_loadout below), whether it was drawn or not. Its id is looked up in kNewPackages, which names the weapon's own XP
+ *    package. A secondary that is not in kNewPackages has no package, and nothing is paid for it. Only when the record cannot be read or
+ *    names no secondary is the weapon held last (g_drawn) taken instead, and only for the local player: a joiner is never
+ *    given the host's. A primary swapped to in the mission is not paid (only the loadout's primary is). */
+
+/* The game's loadout records: LE_PLAYERS -> 0x1690 bytes a player (their count at +0x2D200), the player's id first, then two loadouts of the
+ * same shape: at +0x38 the current one, which the report's own primary comes from (game.dll+0x1361F40, called by the gatherer at 0x62F013), and at
+ * +0xA28 the copy whose packages are loaded (only logged here). The primary is a loadout's first dword, the secondary at +0x60, the throwable at +0xC0.
+ * The report names a player by the 64-bit id 12 bytes before the loadout ids the cave is handed; it is the id in the record. */
+#define RL_COUNT   0x2D200u
+#define RL_RECORD  0x1690u
+#define RL_CURRENT 0x38u
+#define RL_LOADED  0xA28u
+#define RL_ENTRY   0x60u
+#define RL_MAX     32u
+#define RL_PEERS   0x347CEF0u     /* read64(game.dll + this) + RL_SELF = the local player's own id */
+#define RL_SELF    0xB398u
+
+typedef struct { uint64_t player; int self, found; uint32_t records, now[3], loaded[3]; } ReportLoadout;
+
+static void report_loadout(const uint32_t* ids, ReportLoadout* out)
+{
+    const HfApi* api = HF_API(g_mod);
+    uintptr_t records = read_pointer(g_game_base + LE_PLAYERS), peers = read_pointer(g_game_base + RL_PEERS);
+    uint64_t self = 0;
+    memset(out, 0, sizeof *out);
+    if (api->read((uintptr_t)ids - 12u, &out->player, 8) != 0) out->player = 0;
+    if (records && api->read(records + RL_COUNT, &out->records, 4) != 0) out->records = 0;
+    if (peers && api->read(peers + RL_SELF, &self, 8) != 0) self = 0;
+    out->self = self ? self == out->player : out->records == 1;   /* alone: the one player there is */
+    if (!records || !out->player) return;
+    for (uint32_t r = 0; r < out->records && r < RL_MAX; r++)
+    {
+        uintptr_t at = records + (uintptr_t)r * RL_RECORD;
+        uint64_t owner = 0;
+        uint32_t now[3], loaded[3] = {0, 0, 0};
+        int ok = 1;
+        if (api->read(at, &owner, 8) != 0 || owner != out->player) continue;
+        for (uint32_t w = 0; w < 3; w++)
+        {
+            if (api->read(at + RL_CURRENT + (uintptr_t)w * RL_ENTRY, &now[w], 4) != 0) ok = 0;
+            if (api->read(at + RL_LOADED + (uintptr_t)w * RL_ENTRY, &loaded[w], 4) != 0) loaded[w] = 0;
+        }
+        if (!ok) return;
+        memcpy(out->now, now, sizeof now);
+        memcpy(out->loaded, loaded, sizeof loaded);
+        out->found = 1;
+        return;
+    }
+}
+
+/* the secondary of kNewPackages with this id, or -1 */
+static int report_secondary(uint32_t weapon)
+{
+    for (size_t n = 0; weapon && n < sizeof kNewPackages / sizeof kNewPackages[0]; n++)
+        if (!kNewPackages[n].primary && kNewPackages[n].weapon == weapon) return (int)n;
+    return -1;
+}
+
 static void extra_packages(void* player, void* array, const uint32_t* ids)
 {
     static int logged;
@@ -5312,18 +5885,37 @@ static void extra_packages(void* player, void* array, const uint32_t* ids)
     if (!primary)
         for (size_t n = 0; n < sizeof kNewPackages / sizeof kNewPackages[0]; n++)
             if (kNewPackages[n].weapon == ids[0]) { primary = kNewPackages[n].package; primary_from = "the pack's own package"; break; }
-    /* the secondary: the weapon of kNewPackages (not the primary) held last in this mission */
-    int pick = -1;
+    /* the weapon of kNewPackages (not the primary) the local Helldiver held last in this mission */
+    int held = -1;
     uint32_t best = 0;
     for (size_t n = 0; n < sizeof kNewPackages / sizeof kNewPackages[0] && n < 32; n++)
-        if (g_drawn[n] > best && !kNewPackages[n].primary && kNewPackages[n].weapon != ids[0] && kNewPackages[n].package != primary) { best = g_drawn[n]; pick = (int)n; }
+        if (g_drawn[n] > best && !kNewPackages[n].primary && kNewPackages[n].weapon != ids[0] && kNewPackages[n].package != primary) { best = g_drawn[n]; held = (int)n; }
+    /* the secondary: the one this player had equipped */
+    ReportLoadout own;
+    const char* why;
+    int pick;
+    report_loadout(ids, &own);
+    if (own.found && own.now[1])
+    {
+        pick = report_secondary(own.now[1]);
+        why = pick >= 0 ? "equipped" : "the equipped one has no XP profile of this mod";
+        if (pick >= 0 && kNewPackages[pick].package == primary) { pick = -1; why = "it is the primary's own"; }
+    }
+    else if (own.self) { pick = held; why = held >= 0 ? "their loadout is not known: the one held last" : "their loadout is not known, and none was held"; }
+    else { pick = -1; why = "their loadout is not known"; }
+    LOG("mission report: player ...%05u (%s), their own loadout (%s, %u record(s)): primary %08X, secondary %08X, throwable %08X; the loaded copy: %08X, %08X, %08X; the report's primary %08X%s",
+        (unsigned)(own.player % 100000u), own.self ? "this PC" : "another player", own.found ? "found" : "NOT FOUND", own.records, own.now[0], own.now[1], own.now[2],
+        own.loaded[0], own.loaded[1], own.loaded[2], ids[0], own.found && own.now[0] != ids[0] ? " (NOT the loadout's)" : "");
+    LOG("mission report: the secondary paid: %08X (XP profile %08X): %s%s%08X%s", pick >= 0 ? kNewPackages[pick].weapon : 0u, pick >= 0 ? kNewPackages[pick].package : 0u, why,
+        own.self ? "; held last in the mission on this PC: " : "; (this PC's held one, not used: ", held >= 0 ? kNewPackages[held].weapon : 0u,
+        !own.self ? ")" : held < 0 ? " (none)" : pick >= 0 && held == pick ? " (the same)" : " (NOT the same)");
     uint32_t next = 0;
     int first = logged < 3;
     if (first)
     {
         logged++;
-        LOG("mission report: the primary in the record %08X (its package: %u, from %s); the secondary held in the mission: %s; the secondary of the last armory commit: %08X",
-            ids[0], primary, primary ? primary_from : "none", pick >= 0 ? "a weapon of the pack" : "none", g_equipped_secondary);
+        LOG("mission report: the primary in the record %08X (its package: %u, from %s); the secondary of the last armory commit: %08X",
+            ids[0], primary, primary ? primary_from : "none", g_equipped_secondary);
         LOG("mission report: the list the cave was handed (%p) %s the game's progressedPackages list (%p)", array, array == list ? "is" : "is not", list);
     }
     if (primary)
@@ -5341,7 +5933,7 @@ static void extra_packages(void* player, void* array, const uint32_t* ids)
         if (!e) return;
         set_u32(e, (const void*)(g_game_base + RVA_NAME_ID32), kNewPackages[pick].package);
         set_u32(e, (const void*)(g_game_base + RVA_NAME_FACTOR), 1);
-        LOG("mission report: weapon %u's package %u added to the report at position %u (the one secondary held in the mission)",
+        LOG("mission report: weapon %u's package %u added to the report at position %u (this player's secondary)",
             kNewPackages[pick].weapon, kNewPackages[pick].package, next);
     }
 }
@@ -5725,6 +6317,14 @@ static const SlotEdit kSlotEdits[] = {
     {0xC780BCD79547DA0Full, 0, 4, 3u},  /* Veto (0.22.6: baked in from the learned layout) */
     {0xC780BCD79547DA0Full, 1, 8, 3u},
     {0xC780BCD79547DA0Full, 1, 9, 2163992125u},
+    /* The slots open_slot adds live at HF_EVENT_ENTITIES_READY (the log's "slot N added at entry 5") come too late for a pick saved in the profile: the game
+     * reads the profile's saved customizations first, so with no slot yet the saved pick was set back to the weapon's default at every login. The learned
+     * layout is written to slot-layout.txt in the mod's folder, which HellForge may keep read-only, so these four are queued here as well: the Redeemer's
+     * optic slot, and the muzzle slot of the Peacemaker, the Verdict and the Veto. Their defaults for the slot are already in the weapons' records. */
+    {0x3575AABC5F1F9326ull, 0, 5, 2u},  /* Redeemer: the optic slot */
+    {0x05E4E5C2DB6E44A2ull, 0, 5, 4u},  /* Peacemaker: the muzzle slot */
+    {0x1A437158E1B8D2A1ull, 0, 5, 4u},  /* Verdict: the muzzle slot */
+    {0xC780BCD79547DA0Full, 0, 5, 4u},  /* Veto: the muzzle slot */
     {0xCF8934FF6567A42Dull, 0, 4, 3u},  /* Warrant (0.22.6: baked in from the learned layout) */
     {0xCF8934FF6567A42Dull, 1, 8, 3u},
     {0xCF8934FF6567A42Dull, 1, 9, 2163992125u},
@@ -5825,6 +6425,651 @@ static void entities_ready(HfMod* mod, HfEvent event, void* user)
     cache_save();
 }
 
+/* ==== XB BEGIN: the secondary weapon's XP bar ==================================================================================================
+ * After a mission, the game shows the primary weapon's XP bar once (the weapon XP animation widget). This runs the same animation for the
+ * loadout's secondary when it is one of this mod's, so its level-up is shown the way the primary's is, with the game's own sounds: the bar's
+ * animation asks the game's UI sound request for each sound, in the same states and with the same keys for any weapon.
+ *
+ * How: the game's XP animation worker (game.dll+0x1A102D0, widget, item id) is called once with the secondary's item id, on the game thread,
+ * on the ship, in solo sessions only, once for each mission end, after the primary's bar has shown and finished and the widget has stayed idle for
+ * XB_GAP_MS (half a second). If the primary has no bar this mission (the widget never became active and the post-mission screens have been closed
+ * for XB_NOBAR_MS), the same call is made once the widget is idle.
+ *
+ * The worker finds a weapon's mastery record by scanning the game's list of mastery records (game.dll+0x347CE78: +8 the array of 0x70-byte records,
+ * +0x10 their count) for the record whose first dword equals the dword at +0x12FC of the weapon's armory item record. A secondary of this mod has no
+ * record in that list, so for the length of that one call (a few microseconds, on the game thread) two temporary changes are made and put back right
+ * after it returns, each read back:
+ *   - the dword at +0x12FC of the secondary's armory item record is set to this mod's package id for the weapon (if it is not already);
+ *   - the list's count is set to 1 and its array pointer to this mod's own record for the weapon (if the list has no record for that package);
+ *     the count is written before the pointer on the way in and after it on the way out, so the list is a valid list at every moment.
+ * Before anything is written the list is read the way the worker reads it and checked: the primary's own record is found in it (the primary's link at
+ * +0x12FC against the records' first dwords); for a primary that has no record there (a weapon of a mod), the first records of the list must have the
+ * layout read instead. If either check fails, nothing is written and nothing is called.
+ *
+ * It sends no RPC, never touches a row, the validity byte or the pending byte. Every step is in the log with the tag "XP bar:". */
+
+#define XB_LINES_MAX    400
+#define XB_ROOT_SLOT    0x346D538u   /* read64(game.dll + this) = root */
+#define XB_CTRL_OFF     0x46D900u    /* controller C = root + this */
+#define XB_WIDGET_OFF   0x81950u     /* widget W = C + this */
+#define XB_VALID_SLOT   0x347CEE8u   /* S = read64(game.dll + this); the validity byte is S + 0x416A11 */
+#define XB_VALID_OFF    0x416A11u
+#define XB_WORKER_RVA   0x1A102D0u
+#define XB_WORKER_SIG   "40 53 56 48 83 EC 78 48 8B 05 ?? ?? ?? ?? 8B DA"
+#define XB_ITEMTAB_SLOT 0x33269E8u   /* read64(game.dll + this) = the item catalogue table: per category c (1..6) the count at +0x1B40+4c, the first entry's index at +0x1B24+4c; entries are 0x20 bytes from table + index*0x20 */
+#define XB_CATEGORY_RVA 0x11E7B60u   /* item id -> category 1..6 (0: not in the table): 1 is the primaries, 3 the secondaries */
+#define XB_CATEGORY_SIG "48 89 5C 24 08 48 8B 1D ?? ?? ?? ?? 41 BB 01 00 00 00"
+#define XB_ITEMREC_RVA  0x50ED80u    /* entry key (the qword at entry+8) -> the armory's item record (0x1308 bytes each; the mastery link is the dword at +0x12FC) */
+#define XB_ITEMREC_SIG  "48 85 C9 74 71 48 8B 05 ?? ?? ?? ?? 44 8B C1 4C 8B 90"
+#define XB_ITEM_LINK    0x12FCu
+#define XB_CATMGR_SLOT  0x347CE78u   /* read64(game.dll + this) = the mastery catalogue manager */
+#define XB_CATMGR_ARR   0x8u         /* its array of mastery records (pointer) */
+#define XB_CATMGR_CNT   0x10u        /* and their count (u32) */
+#define XB_CATREC       0x70u        /* bytes of one mastery record: +0 package id, +4 row, +0x60 levels (pointer), +0x68 level count */
+#define XB_CAT_MAX      4096u
+#define XB_NONE         0xFFFFFFFFu
+#define XB_GAP_MS       500ull       /* the widget idle for this long after the primary's bar before the secondary's bar starts */
+#define XB_NOBAR_MS     2500ull      /* the screens closed and no bar of the primary's showed within this long: the primary has none this mission */
+
+typedef void (*XbWorkerFn)(void* widget, uint32_t item);
+typedef uint32_t (*XbCategoryFn)(uint32_t);
+typedef uintptr_t (*XbItemRecFn)(uint64_t);
+#ifndef XB_CALL_WORKER
+#define XB_CALL_WORKER(widget, item) ((XbWorkerFn)(g_game_base + XB_WORKER_RVA))((widget), (item))
+#endif
+#ifndef XB_CALL_CATEGORY
+#define XB_CALL_CATEGORY(id) ((XbCategoryFn)(g_game_base + XB_CATEGORY_RVA))(id)
+#endif
+#ifndef XB_CALL_ITEMREC
+#define XB_CALL_ITEMREC(key) ((XbItemRecFn)(g_game_base + XB_ITEMREC_RVA))(key)
+#endif
+
+typedef struct { int ok; uintptr_t root; uint8_t pending, hidden, valid, defer, cflag; uint32_t state, segn, segi, w0, wa8; } XbWidget;
+enum { XB_OFF = 0, XB_WAIT_START, XB_WAIT_END, XB_WAIT_IDLE, XB_WATCH, XB_DONE };
+
+static int       g_xb_lines, g_xb_phase, g_xb_mission, g_xb_attempts, g_xb_attempted, g_xb_marks;
+static ULONGLONG g_xb_t0, g_xb_idle_since, g_xb_idle_first, g_xb_call_at, g_xb_note, g_xb_screens_at, g_xb_ended_at;
+static uintptr_t g_xb_root;
+static uint32_t  g_xb_sec_item;
+
+static void xb_log(HfMod* mod, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
+static void xb_log(HfMod* mod, const char* fmt, ...)
+{
+    char body[600];
+    va_list ap;
+    if (g_xb_lines >= XB_LINES_MAX) return;
+    va_start(ap, fmt);
+    vsnprintf(body, sizeof body, fmt, ap);
+    va_end(ap);
+    g_xb_lines++;
+    HF_API(mod)->log(mod, "XP bar: %s", body);
+    if (g_xb_lines == XB_LINES_MAX) HF_API(mod)->log(mod, "XP bar: %d lines written, no more this session", XB_LINES_MAX);
+}
+
+static int xb_widget_read(HfMod* mod, XbWidget* w)
+{
+    const HfApi* api = HF_API(mod);
+    uintptr_t root, ctl, wd, sv;
+    memset(w, 0, sizeof *w);
+    if (!g_game_base) return 0;
+    root = read_pointer(g_game_base + XB_ROOT_SLOT);
+    if (!root) return 0;
+    ctl = root + XB_CTRL_OFF;
+    wd = ctl + XB_WIDGET_OFF;
+    w->root = root;
+    if (api->read(root + 1u, &w->defer, 1) != 0 || api->read(ctl + 4u, &w->pending, 1) != 0 || api->read(ctl + 0x89778u, &w->cflag, 1) != 0 ||
+        api->read(wd, &w->w0, 4) != 0 || api->read(wd + 0xA8u, &w->wa8, 4) != 0 || api->read(wd + 0x1988u, &w->hidden, 1) != 0 ||
+        api->read(wd + 0x19A4u, &w->state, 4) != 0 || api->read(wd + 0x1BB4u, &w->segn, 4) != 0 || api->read(wd + 0x1BB8u, &w->segi, 4) != 0)
+        return 0;
+    sv = read_pointer(g_game_base + XB_VALID_SLOT);
+    if (!sv) w->valid = 0xFEu;                                                 /* 254: the object is not there */
+    else if (api->read(sv + XB_VALID_OFF, &w->valid, 1) != 0) w->valid = 0xFFu;   /* 255: unreadable */
+    w->ok = 1;
+    return 1;
+}
+
+static void xb_widget_text(const XbWidget* w, char* out, size_t cap)
+{
+    snprintf(out, cap, "pending %u, hidden %u, state %u, segment %u of %u, valid %u | W[0] %08X, W+0xA8 %08X", w->pending, w->hidden, w->state, w->segi, w->segn,
+             w->valid, w->w0, w->wa8);
+}
+
+/* nothing queued, nothing showing, nothing animating */
+static int xb_idle(const XbWidget* w)
+{
+    return w->ok && w->pending == 0 && w->hidden == 1 && w->state == 0 && w->defer == 0 && (w->w0 & 0x10u) == 0 && (w->wa8 & 0x7FFu) == 0 && w->valid == 1;
+}
+
+static void xb_note(HfMod* mod, const char* why, int permanent)
+{
+    ULONGLONG now = GetTickCount64();
+    if (permanent)
+    {
+        xb_log(mod, "no bar for this mission end: %s", why);
+        g_xb_phase = XB_DONE;
+        return;
+    }
+    if (now - g_xb_note >= 5000ull)
+    {
+        g_xb_note = now;
+        xb_log(mod, "waiting: %s", why);
+    }
+}
+
+/* the worker's first look-up, made the way it makes it: the item's category (game.dll+0x11E7B60), that category's table of 0x20-byte entries, the entry
+ * whose first dword is the item id, and the armory's item record for the entry's key (the qword at +8; game.dll+0x50ED80). Returns the record, or 0
+ * when any step fails (the worker itself would fault on an item that is not in its table). */
+static uintptr_t xb_item_record(HfMod* mod, uint32_t id, uint32_t* cat_out)
+{
+    const HfApi* api = HF_API(mod);
+    uintptr_t table = read_pointer(g_game_base + XB_ITEMTAB_SLOT);
+    uint32_t cat, count = 0, start = 0;
+    if (cat_out) *cat_out = 0;
+    if (!table || !id) return 0;
+    if (!api->code_matches(g_game_base + XB_CATEGORY_RVA, XB_CATEGORY_SIG) || !api->code_matches(g_game_base + XB_ITEMREC_RVA, XB_ITEMREC_SIG)) return 0;
+    cat = XB_CALL_CATEGORY(id);
+    if (cat_out) *cat_out = cat;
+    if (cat < 1 || cat > 6) return 0;
+    if (api->read(table + 0x1B40u + (uintptr_t)cat * 4u, &count, 4) != 0 || api->read(table + 0x1B24u + (uintptr_t)cat * 4u, &start, 4) != 0) return 0;
+    if (!count || count > 100000u) return 0;
+    for (uint32_t i = 0; i < count; i++)
+    {
+        uintptr_t entry = table + ((uintptr_t)start + i) * 32u;
+        uint32_t entry_id = 0;
+        uint64_t key = 0;
+        if (api->read(entry, &entry_id, 4) != 0) return 0;
+        if (entry_id != id) continue;
+        if (api->read(entry + 8, &key, 8) != 0 || !key) return 0;
+        return XB_CALL_ITEMREC(key);
+    }
+    return 0;
+}
+
+/* the index of the first record of the list whose first dword is pkg (XB_NONE: none, or the list could not be read) */
+static uint32_t xb_cat_find(HfMod* mod, uintptr_t arr, uint32_t cnt, uint32_t pkg)
+{
+    for (uint32_t i = 0; i < cnt; i++)
+    {
+        uint32_t v = 0;
+        if (HF_API(mod)->read(arr + (uintptr_t)i * XB_CATREC, &v, 4) != 0) return XB_NONE;
+        if (v == pkg) return i;
+    }
+    return XB_NONE;
+}
+
+/* the list read the way the worker reads it, checked without the primary: of its first records, every one that can be read, and at least two, have a package id,
+ * a table of levels and a plausible number of levels */
+static int xb_list_sane(HfMod* mod, uintptr_t arr, uint32_t cnt)
+{
+    uint32_t good = 0, n = cnt < 8u ? cnt : 8u;
+    for (uint32_t i = 0; i < n; i++)
+    {
+        uint32_t pkg = 0, nl = 0;
+        uint64_t lv = 0;
+        uintptr_t r = arr + (uintptr_t)i * XB_CATREC;
+        if (HF_API(mod)->read(r, &pkg, 4) != 0 || HF_API(mod)->read(r + 0x60, &lv, 8) != 0 || HF_API(mod)->read(r + 0x68, &nl, 4) != 0) return 0;
+        if (pkg && lv && nl >= 1 && nl <= 64) good++;
+    }
+    return good >= 2;
+}
+
+/* the call: checks everything first, then makes the temporary changes described in the header, calls the worker, and puts everything back.
+ * Returns 1 when the worker was called, 0 when it was not (the reason is in the log and nothing was left changed). */
+static int xb_worker_call(HfMod* mod, uintptr_t wd, uint32_t item, uint32_t prim_item, size_t idx, uint32_t pk, uint32_t row, uint32_t prev_level)
+{
+    const HfApi* api = HF_API(mod);
+    uint8_t made[XB_CATREC];
+    uintptr_t rec = idx < 32 ? g_made_record[idx] : 0, ir, pr, cm, arr = 0;
+    uint32_t cat = 0, pcat = 0, link = 0, plink = 0, cnt = 0, m0 = 0, m4 = 0, nl = 0, pidx = XB_NONE, kidx, one = 1, thr = 0, prow = 0;
+    uint64_t levels = 0, old_arr = 0, new_arr;
+    int need_link, need_arr, w_link = 0, w_cnt = 0, w_arr = 0, bad = 0, called = 0;
+    LARGE_INTEGER qf, q0, q1;
+    uint32_t back_link = 0, back_cnt = 0;
+    uint64_t back_arr = 0;
+
+    if (!rec) { xb_log(mod, "not called: this mod made no mastery record for the secondary (its package was not in the file the game was served?)"); return 0; }
+    if (api->read(rec, made, sizeof made) != 0) { xb_log(mod, "not called: this mod's record %llX could not be read", (unsigned long long)rec); return 0; }
+    memcpy(&m0, made, 4); memcpy(&m4, made + 4, 4); memcpy(&levels, made + 0x60, 8); memcpy(&nl, made + 0x68, 4);
+    if (m0 != pk || m4 != row || !levels || nl < 1 || nl > 64)
+    {
+        xb_log(mod, "not called: this mod's record is not the layout read (package %08X, wanted %08X; row %u, wanted %u; levels %llX; %u levels)", m0, pk, m4, row,
+               (unsigned long long)levels, nl);
+        return 0;
+    }
+    if (prev_level < nl) api->read((uintptr_t)levels + (uintptr_t)prev_level * 0x848u + 4u, &thr, 4);
+    ir = xb_item_record(mod, item, &cat);
+    if (!ir || api->read(ir + XB_ITEM_LINK, &link, 4) != 0)
+    {
+        xb_log(mod, "not called: the secondary %08X is not found the way the worker finds it (category %u, item record %llX)", item, cat, (unsigned long long)ir);
+        return 0;
+    }
+    cm = read_pointer(g_game_base + XB_CATMGR_SLOT);
+    if (!cm || api->read(cm + XB_CATMGR_ARR, &arr, 8) != 0 || api->read(cm + XB_CATMGR_CNT, &cnt, 4) != 0 || !arr || cnt < 1 || cnt > XB_CAT_MAX)
+    {
+        xb_log(mod, "not called: the record list could not be read (manager %llX, array %llX, count %u)", (unsigned long long)cm, (unsigned long long)arr, cnt);
+        return 0;
+    }
+    pr = xb_item_record(mod, prim_item, &pcat);
+    if (pr && api->read(pr + XB_ITEM_LINK, &plink, 4) == 0 && plink) pidx = xb_cat_find(mod, arr, cnt, plink);
+    if (pidx != XB_NONE && api->read(arr + (uintptr_t)pidx * XB_CATREC + 4, &prow, 4) == 0)
+        xb_log(mod, "the record list: manager %llX, array %llX, %u records; the primary %08X (category %u) has link %08X, which is record %u of the list (row %u): the list is read the way the worker reads it",
+               (unsigned long long)cm, (unsigned long long)arr, cnt, prim_item, pcat, plink, pidx, prow);
+    else if (xb_list_sane(mod, arr, cnt))
+        xb_log(mod, "the record list: manager %llX, array %llX, %u records; the primary %08X has no record in it (category %u, link %08X: a weapon of a mod?), so the list is checked on its first records instead: they have the layout read",
+               (unsigned long long)cm, (unsigned long long)arr, cnt, prim_item, pcat, plink);
+    else
+    {
+        xb_log(mod, "not called: the record list is not read the way the worker reads it: the primary %08X (link %08X) is not in its %u records, and its first records do not have the layout read",
+               prim_item, plink, cnt);
+        return 0;
+    }
+    kidx = xb_cat_find(mod, arr, cnt, pk);
+    need_link = link != pk;
+    need_arr = kidx == XB_NONE;
+    old_arr = (uint64_t)arr;
+    new_arr = (uint64_t)rec;
+    xb_log(mod, "the secondary %08X is in category %u, item record %llX, package link %08X; this mod's package for it is %08X (row %u), its record %llX (%u levels, the level-%u total the worker will read is %u)",
+           item, cat, (unsigned long long)ir, link, pk, row, (unsigned long long)rec, nl, prev_level, thr);
+    xb_log(mod, "a record for package %08X in the game's list: %s; so the item's link %s changed and the list %s replaced for the call",
+           pk, kidx == XB_NONE ? "none" : "yes (the game's own record is used)", need_link ? "is" : "is not", need_arr ? "is" : "is not");
+
+    QueryPerformanceFrequency(&qf);
+    QueryPerformanceCounter(&q0);
+    if (need_link) { if (api->write(ir + XB_ITEM_LINK, &pk, 4) == 0) w_link = 1; else bad = 1; }
+    if (!bad && need_arr)
+    {
+        if (api->write(cm + XB_CATMGR_CNT, &one, 4) == 0) w_cnt = 1; else bad = 1;
+        if (!bad) { if (api->write(cm + XB_CATMGR_ARR, &new_arr, 8) == 0) w_arr = 1; else bad = 1; }
+    }
+    if (!bad)
+    {
+        XB_CALL_WORKER((void*)wd, item);
+        called = 1;
+    }
+    if (w_arr) api->write(cm + XB_CATMGR_ARR, &old_arr, 8);       /* the array first (the count is still 1: a valid list), then the count */
+    if (w_cnt) api->write(cm + XB_CATMGR_CNT, &cnt, 4);
+    if (w_link) api->write(ir + XB_ITEM_LINK, &link, 4);
+    QueryPerformanceCounter(&q1);
+    if (api->read(cm + XB_CATMGR_ARR, &back_arr, 8) != 0 || api->read(cm + XB_CATMGR_CNT, &back_cnt, 4) != 0 || api->read(ir + XB_ITEM_LINK, &back_link, 4) != 0
+        || back_arr != old_arr || back_cnt != cnt || back_link != link)
+    {
+        /* one more try */
+        if (back_arr != old_arr) api->write(cm + XB_CATMGR_ARR, &old_arr, 8);
+        if (back_cnt != cnt) api->write(cm + XB_CATMGR_CNT, &cnt, 4);
+        if (back_link != link) api->write(ir + XB_ITEM_LINK, &link, 4);
+        api->read(cm + XB_CATMGR_ARR, &back_arr, 8); api->read(cm + XB_CATMGR_CNT, &back_cnt, 4); api->read(ir + XB_ITEM_LINK, &back_link, 4);
+        xb_log(mod, "PUT BACK AT THE SECOND TRY: array %llX (was %llX), count %u (was %u), link %08X (was %08X)", (unsigned long long)back_arr, (unsigned long long)old_arr,
+               back_cnt, cnt, back_link, link);
+    }
+    xb_log(mod, "the changes were %s in %.0f microseconds (link %d, count %d, array %d, written and put back); read back: array %s, count %s, link %s",
+           called ? "in place for the call" : "NOT made good enough to call", qf.QuadPart ? (double)(q1.QuadPart - q0.QuadPart) * 1e6 / (double)qf.QuadPart : -1.0, w_link, w_cnt, w_arr,
+           back_arr == old_arr ? "as before" : "DIFFERENT", back_cnt == cnt ? "as before" : "DIFFERENT", back_link == link ? "as before" : "DIFFERENT");
+    if (!called) xb_log(mod, "not called: a write was refused");
+    return called;
+}
+
+static void xb_call(HfMod* mod, const XbWidget* w, uint32_t prim_item, uint32_t item, size_t idx, uint32_t pk, uint32_t row, const uint32_t rv[6])
+{
+    uintptr_t wd = w->root + XB_CTRL_OFF + XB_WIDGET_OFF;
+    char text[260];
+    g_xb_attempts++;
+    g_xb_attempted = g_xb_mission;
+    xb_log(mod, "mission end %d: calling the XP worker, game.dll+%X(widget %llX, item %08X): the loadout's secondary, package %08X, row %u, cur %u/%u prev %u/%u",
+           g_xb_mission, XB_WORKER_RVA, (unsigned long long)wd, item, pk, row, rv[2], rv[3], rv[4], rv[5]);
+    if (!xb_worker_call(mod, wd, item, prim_item, idx, pk, row, rv[4]))
+    {
+        g_xb_attempts--;           /* nothing was called: the attempt does not count */
+        xb_log(mod, "the worker was NOT called for this mission end");
+        g_xb_phase = XB_DONE;
+        return;
+    }
+    g_xb_call_at = GetTickCount64();
+    xb_log(mod, "the worker returned");
+    {
+        XbWidget after;
+        if (xb_widget_read(mod, &after)) { xb_widget_text(&after, text, sizeof text); xb_log(mod, "the widget just after the call: %s", text); }
+    }
+    g_xb_marks = 0;
+    g_xb_phase = XB_WATCH;
+}
+
+/* the guards; returns after the call or with the reason it was not made */
+static void xb_try(HfMod* mod, const XbWidget* w)
+{
+    const HfApi* api = HF_API(mod);
+    uint32_t loadout[3] = {0, 0, 0}, rv[6] = {0, 0, 0, 0, 0, 0}, row = 0, pk = 0;
+    uintptr_t prof = (uintptr_t)hf_global_Profile(mod);
+    uintptr_t mgr = g_game_base ? read_pointer(g_game_base + CAT_MGR_RVA) : 0;
+    HfSession sess;
+    char why[160];
+    int idx = -1;
+    memset(&sess, 0, sizeof sess);
+    if (api->session) api->session(mod, &sess);
+    if (sess.role == HF_SESSION_HOST || sess.role == HF_SESSION_JOINER) { xb_note(mod, "this is a co-op session: the secondary's bar runs in solo only", 1); return; }
+    if (api->game_state(mod) != HF_STATE_SHIP) { xb_note(mod, "the game is not on the ship", 0); return; }
+    if (g_xb_attempted == g_xb_mission) { xb_note(mod, "already done for this mission end", 1); return; }
+    if (w->root != g_xb_root) { xb_note(mod, "the widget is not the object the primary's bar ran on", 1); return; }
+    if (w->valid != 1) { snprintf(why, sizeof why, "the validity byte is %u, not 1", (unsigned)w->valid); xb_note(mod, why, 0); return; }
+    if (!prof || api->read(prof + 0x40, loadout, sizeof loadout) != 0) { xb_note(mod, "the profile's loadout could not be read", 0); return; }
+    if (loadout[1] != g_xb_sec_item) { xb_note(mod, "the secondary is not the one the mission ended with", 1); return; }
+    for (size_t i = 0; i < sizeof kNewPackages / sizeof kNewPackages[0]; i++)
+        if (kNewPackages[i].weapon == loadout[1] && !kNewPackages[i].primary) idx = (int)i;
+    if (idx < 0) { xb_note(mod, "the secondary is not one of this mod's, so it has no row of its own", 1); return; }
+    pk = kNewPackages[idx].package;
+    if (!pkg_row_known((size_t)idx, &row)) { xb_note(mod, "the secondary's row is not known this session", 1); return; }
+    if (!mgr || api->read(mgr + PROGRESS_ROWS + (uintptr_t)row * PROGRESS_ROW, rv, sizeof rv) != 0) { xb_note(mod, "the secondary's row could not be read", 0); return; }
+    if (rv[0] != pk) { snprintf(why, sizeof why, "the row's package id is %08X, not %08X", rv[0], pk); xb_note(mod, why, 1); return; }
+    if (rv[2] == rv[4] && rv[3] == rv[5]) { xb_note(mod, "the secondary's row has no gain to show (current equals previous)", 1); return; }
+    if (rv[2] < rv[4]) { xb_note(mod, "the secondary's current level is below its previous one", 1); return; }
+    if (rv[2] - rv[4] > 8u) { xb_note(mod, "the secondary crossed more than 8 levels: not shown", 1); return; }
+    if (rv[2] == rv[4] && rv[3] <= rv[5]) { xb_note(mod, "the secondary's progress did not rise", 1); return; }
+    if (rv[2] != rv[4]) xb_log(mod, "the secondary crossed %u level(s) this mission (level %u at %u > level %u at %u): the crossing path of the worker is used", rv[2] - rv[4], rv[4], rv[5], rv[2], rv[3]);
+    if (!api->code_matches(g_game_base + XB_WORKER_RVA, XB_WORKER_SIG)) { xb_note(mod, "the worker's first bytes are not the reviewed ones", 1); return; }
+    xb_call(mod, w, loadout[0], loadout[1], (size_t)idx, pk, row, rv);
+}
+
+/* after the call: when the secondary's bar showed, and when it finished */
+static void xb_watch(HfMod* mod, const XbWidget* w)
+{
+    ULONGLONG dt = GetTickCount64() - g_xb_call_at;
+    char text[260];
+    if (!(g_xb_marks & 1) && dt >= 1000ull)
+    {
+        g_xb_marks |= 1;
+        xb_widget_text(w, text, sizeof text);
+        xb_log(mod, "the widget %llu ms after the call: %s", (unsigned long long)dt, text);
+        if (w->hidden == 1 && w->state == 0 && w->segn == 0)
+        {
+            xb_log(mod, "the widget did not show the bar after the call");
+            g_xb_phase = XB_DONE;
+            return;
+        }
+    }
+    if ((g_xb_marks & 1) && w->hidden == 1 && w->state == 0 && w->pending == 0)
+    {
+        xb_log(mod, "the secondary's bar finished %llu ms after the call", (unsigned long long)dt);
+        g_xb_phase = XB_DONE;
+        return;
+    }
+    if (dt >= 30000ull)
+    {
+        xb_log(mod, "the secondary's bar had not finished 30 s after the call: no longer watched");
+        g_xb_phase = XB_DONE;
+    }
+}
+
+static void xb_tick(HfMod* mod)
+{
+    XbWidget w;
+    ULONGLONG now = GetTickCount64();
+    char text[260];
+    if (g_xb_phase == XB_OFF || g_xb_phase == XB_DONE) return;
+    if (!xb_widget_read(mod, &w)) return;
+    switch (g_xb_phase)
+    {
+    case XB_WAIT_START:
+        if (w.hidden == 0 && w.state >= 1 && w.segn > 0)
+        {
+            g_xb_root = w.root;
+            g_xb_phase = XB_WAIT_END;
+            xb_log(mod, "the primary's bar is showing (state %u, %u segment(s)), %.1f s after the mission ended", w.state, w.segn, (double)(now - g_xb_ended_at) / 1000.0);
+        }
+        else if (g_xb_screens_at && now - g_xb_screens_at >= XB_NOBAR_MS)
+        {
+            if (xb_idle(&w))
+            {
+                xb_widget_text(&w, text, sizeof text);
+                g_xb_root = w.root;
+                g_xb_phase = XB_WAIT_IDLE;
+                g_xb_idle_since = 0;
+                g_xb_idle_first = now;
+                xb_log(mod, "no bar of the primary's showed in %.1f s after the screens closed (%s): the secondary's bar follows once the widget has stayed idle for %llu ms",
+                       (double)(now - g_xb_screens_at) / 1000.0, text, (unsigned long long)XB_GAP_MS);
+            }
+            else
+            {
+                xb_widget_text(&w, text, sizeof text);
+                xb_note(mod, text, 0);
+            }
+        }
+        else if (now - g_xb_ended_at > 1800000ull)
+        {
+            xb_log(mod, "the primary's bar did not show within 30 minutes of the mission end: no bar for the secondary");
+            g_xb_phase = XB_DONE;
+        }
+        break;
+    case XB_WAIT_END:
+        if (w.root != g_xb_root) { xb_log(mod, "the widget's root changed while the primary's bar ran: no bar for the secondary"); g_xb_phase = XB_DONE; }
+        else if (w.hidden == 1 && w.state == 0 && w.pending == 0)
+        {
+            g_xb_phase = XB_WAIT_IDLE;
+            g_xb_idle_since = 0;
+            g_xb_idle_first = now;
+            xb_log(mod, "the primary's bar finished (hidden, state 0); the secondary's bar follows once the widget has stayed idle for %llu ms", (unsigned long long)XB_GAP_MS);
+        }
+        else if (now - g_xb_ended_at > 1800000ull) { xb_log(mod, "the primary's bar did not finish: no bar for the secondary"); g_xb_phase = XB_DONE; }
+        break;
+    case XB_WAIT_IDLE:
+        if (w.hidden == 0 && w.state >= 1) { xb_log(mod, "the widget is active again (the primary's bar restarted?): waiting for it to finish"); g_xb_phase = XB_WAIT_END; break; }
+        if (!xb_idle(&w)) g_xb_idle_since = 0;
+        else if (!g_xb_idle_since) g_xb_idle_since = now;
+        if (g_xb_idle_since && now - g_xb_idle_since >= XB_GAP_MS) xb_try(mod, &w);
+        else if (now - g_xb_idle_first > 120000ull) { xb_log(mod, "the widget did not stay idle for %llu ms within 120 s: no bar for the secondary", (unsigned long long)XB_GAP_MS); g_xb_phase = XB_DONE; }
+        break;
+    case XB_WATCH:
+        xb_watch(mod, &w);
+        break;
+    default:
+        break;
+    }
+}
+
+/* the mission started: nothing is armed; the mission ended: armed with the secondary the mission ended with */
+static void xb_on_mission(HfMod* mod, int ended)
+{
+    const HfApi* api = HF_API(mod);
+    uint32_t loadout[3] = {0, 0, 0};
+    uintptr_t prof;
+    if (!ended) { g_xb_phase = XB_OFF; return; }
+    prof = (uintptr_t)hf_global_Profile(mod);
+    g_xb_mission++;
+    g_xb_ended_at = GetTickCount64();
+    g_xb_root = 0;
+    g_xb_note = 0;
+    g_xb_screens_at = 0;
+    g_xb_sec_item = 0;
+    if (prof && api->read(prof + 0x40, loadout, sizeof loadout) == 0) g_xb_sec_item = loadout[1];
+    g_xb_phase = XB_WAIT_START;
+    xb_log(mod, "armed for mission end %d (secondary item %08X): it waits for the primary's bar to show and finish, or for the post-mission screens to close with no bar, then shows the secondary's bar once, in solo only",
+           g_xb_mission, g_xb_sec_item);
+}
+
+/* the screen watcher: a screen closing to none on the ship is the moment the primary's bar starts; one opening cancels the wait for it */
+static void xb_on_screen(uint32_t presenter, uint32_t last)
+{
+    if (presenter != 0) { g_xb_screens_at = 0; return; }
+    if (last != 0 && last != 0xFFFFFFFFu && last != 0xFFFFFFFEu && HF_API(g_mod)->game_state(g_mod) == (uint32_t)HF_STATE_SHIP) g_xb_screens_at = GetTickCount64();
+}
+/* ==== XB END ================================================================================================================================ */
+
+/* ==== XS BEGIN: the XP bar's sound recorder (read only) ======================================================================================
+ * The detour reads, calls the original with the very same arguments, stores what came back and returns it unchanged, with one exception:
+ * THE SECONDARY'S BAR. When this mod runs the bar for the secondary, the bar's own sound requests are accepted by the engine and stay silent (seen in
+ * three missions; the reason is not known), while the same request made from this mod's tick is heard. So while that bar is watched (XB_WATCH) its
+ * three sounds (the fill, the fill's end, the level-up) are not passed on by the detour: each is asked for once from the next tick (xp_snd_drain),
+ * through the same game function. Once, not twice: with both requests the sounds were heard about half as loud again.
+ * Its lines start with "xp-probe" and have their own limit (XP_SND_LINES_MAX), so they never use up the "XP bar:" lines.
+ *
+ * THE SOUNDS OF THE XP BAR. The bar's own code posts its sounds through the game's UI sound request (PlayLoadoutSound, game.dll+0x1327F50; the
+ * key -> Wwise event id lookup is game.dll+0x12556E0 and the post itself is the Wwise API's function at +0x338). It is hooked by name through
+ * HellForge. A request is recorded while the XP animation widget is in a state from 1 to 7 and for 2.5 s after, with: the key, the Wwise event id the
+ * game's own lookup gives for it (read only: a table lookup), the value the engine's post function returned (0 would mean it started nothing),
+ * the widget's state, segment, weapon and timer at the call, the game.dll code that asked and how long ago. So the primary's bar and the secondary's
+ * can be set side by side: which sounds each one asked for, in which state, and whether the engine took them.
+ */
+#define XP_SND_LINES_MAX 240
+#define XP_SND_Q         128u
+#define XP_SND_AFTER_MS  2500ull
+#define XP_WWISE_RVA     0x12556E0u
+#define XP_WWISE_SIG     "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 44 8B 05 ?? ?? ?? ??"
+
+typedef uint64_t (*XpSndFn)(void* unused, uint32_t key);
+typedef uint32_t (*XpWwiseFn)(uint32_t key);
+#ifndef XP_CALL_WWISE
+#define XP_CALL_WWISE(key) ((XpWwiseFn)(g_game_base + XP_WWISE_RVA))(key)
+#endif
+typedef struct { ULONGLONG at; uint64_t result; uintptr_t from[3]; uint32_t key, state, hidden, segi, segn, weapon; float timer; int32_t moved, ready; } XpSndEv;
+static XpSndFn   g_xp_next_snd;
+static XpSndEv   g_xp_sq[XP_SND_Q];
+static int32_t   g_xp_sq_w, g_xp_sq_r, g_xp_sq_lost;
+static ULONGLONG g_xp_snd_until;
+static int       g_xp_snd_lines, g_xp_snd_zero, g_xp_snd_lost_said;
+static size_t    g_xp_game_size;
+
+/* a line of the recorder: the same time stamp as the other lines, its own tag, and no use of XB_LINES_MAX */
+static void xp_logx(HfMod* mod, const char* tag, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
+static void xp_logx(HfMod* mod, const char* tag, const char* fmt, ...)
+{
+    char body[640];
+    SYSTEMTIME t;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(body, sizeof body, fmt, ap);
+    va_end(ap);
+    GetLocalTime(&t);
+    HF_API(mod)->log(mod, "xp-probe %02d:%02d:%02d.%03d %s | %s", (int)t.wHour, (int)t.wMinute, (int)t.wSecond, (int)t.wMilliseconds, tag, body);
+}
+
+/* the first `max` return addresses on this thread's stack that lie inside game.dll, as offsets into it (0 where there are fewer) */
+static void xp_game_frames(uintptr_t* out, int max, int skip)
+{
+    void* fr[14];
+    USHORT n = RtlCaptureStackBackTrace((DWORD)skip, 14, fr, NULL);
+    size_t size = g_xp_game_size ? g_xp_game_size : 0x4744000u;
+    int k = 0;
+    for (USHORT i = 0; i < n && k < max; i++)
+    {
+        uintptr_t a = (uintptr_t)fr[i];
+        if (g_game_base && a >= g_game_base && a - g_game_base < size) out[k++] = a - g_game_base;
+    }
+}
+
+/* 1: a sound of the bar this mod runs for the secondary, to be played from the tick instead */
+static int xp_snd_moved(uint32_t key, uint32_t state)
+{
+    if (g_xb_phase != XB_WATCH || state < 1u || state > 7u) return 0;
+    return key == 0xD2C88A71u || key == 0xD93F7C5Au || key == 0x245519E8u;
+}
+
+static uint64_t XpSndDetour(void* unused, uint32_t key)
+{
+    int moved = 0;
+    ULONGLONG at = GetTickCount64();
+    uint32_t state = 0xFFFFFFFFu, segi = 0, segn = 0, weapon = 0, hidden = 0xFFu;
+    float timer = 0.0f;
+    uint64_t result;
+    int record = 0;
+    if (g_mod && g_game_base)
+    {
+        const HfApi* api = HF_API(g_mod);
+        uintptr_t root = read_pointer(g_game_base + XB_ROOT_SLOT);
+        if (root)
+        {
+            uintptr_t wd = root + XB_CTRL_OFF + XB_WIDGET_OFF;
+            uint8_t h = 0xFF;
+            if (api->read(wd + 0x19A4u, &state, 4) != 0) state = 0xFFFFFFFFu;
+            if (api->read(wd + 0x1988u, &h, 1) == 0) hidden = h;
+            if (api->read(wd + 0x1BB8u, &segi, 4) != 0) segi = 0;
+            if (api->read(wd + 0x1BB4u, &segn, 4) != 0) segn = 0;
+            if (api->read(wd + 0x1998u, &weapon, 4) != 0) weapon = 0;
+            if (api->read(wd + 0x19A0u, &timer, 4) != 0) timer = 0.0f;
+        }
+        if (state >= 1u && state <= 7u) g_xp_snd_until = at + XP_SND_AFTER_MS;
+        record = at <= g_xp_snd_until;
+    }
+    moved = record && g_xp_next_snd && xp_snd_moved(key, state);   /* the bar does not use the answer */
+    result = g_xp_next_snd && !moved ? g_xp_next_snd(unused, key) : 0;
+    if (record)
+    {
+        int32_t i = __atomic_fetch_add(&g_xp_sq_w, 1, __ATOMIC_SEQ_CST);
+        XpSndEv* e = &g_xp_sq[(uint32_t)i % XP_SND_Q];
+        __atomic_store_n(&e->ready, 0, __ATOMIC_RELEASE);
+        e->at = at;
+        e->result = result;
+        e->key = key;
+        e->state = state;
+        e->hidden = hidden;
+        e->segi = segi;
+        e->segn = segn;
+        e->weapon = weapon;
+        e->timer = timer;
+        e->moved = moved;
+        memset(e->from, 0, sizeof e->from);
+        xp_game_frames(e->from, 3, 1);
+        __atomic_store_n(&e->ready, 1, __ATOMIC_RELEASE);
+    }
+    return result;
+}
+
+static int xp_wwise_ok(HfMod* mod)
+{
+    static int checked, ok;
+    if (!checked) { checked = 1; ok = g_game_base && HF_API(mod)->code_matches(g_game_base + XP_WWISE_RVA, XP_WWISE_SIG); }
+    return ok;
+}
+
+/* on the game thread, from the tick: writes the lines of the requests the detour stored */
+static void xp_snd_drain(HfMod* mod)
+{
+    int32_t w = __atomic_load_n(&g_xp_sq_w, __ATOMIC_SEQ_CST);
+    ULONGLONG now = GetTickCount64();
+    if (w - g_xp_sq_r > (int32_t)XP_SND_Q)
+    {
+        g_xp_sq_lost += w - g_xp_sq_r - (int32_t)XP_SND_Q;
+        g_xp_sq_r = w - (int32_t)XP_SND_Q;
+    }
+    while (g_xp_sq_r < w)
+    {
+        const XpSndEv* e = &g_xp_sq[(uint32_t)g_xp_sq_r % XP_SND_Q];
+        XpSndEv ev;
+        char fr[170];
+        size_t n = 0;
+        uint32_t wid = 0;
+        int wid_ok = 0;
+        if (!__atomic_load_n(&e->ready, __ATOMIC_ACQUIRE)) break;
+        ev = *e;
+        g_xp_sq_r++;
+        if (ev.moved) ev.result = g_xp_next_snd(NULL, ev.key);   /* the game function ignores its first argument */
+        if (ev.result == 0) g_xp_snd_zero++;
+        if (g_xp_snd_lines >= XP_SND_LINES_MAX) continue;
+        g_xp_snd_lines++;
+        fr[0] = 0;
+        for (int k = 0; k < 3; k++)
+            if (ev.from[k] && n < sizeof fr - 30) n += (size_t)snprintf(fr + n, sizeof fr - n, "%sgame.dll+%llX", n ? ", then " : "", (unsigned long long)ev.from[k]);
+        if (!n) snprintf(fr, sizeof fr, "no game.dll frame found");
+        if (xp_wwise_ok(mod)) { wid = XP_CALL_WWISE(ev.key); wid_ok = 1; }
+        xp_logx(mod, "sound", "UI sound key %08X -> Wwise event %u%s | the engine's post returned %llX%s | widget state %u, hidden %u, segment %u of %u, weapon %08X, timer %.2f | asked from %s | %llu ms before this line%s",
+                ev.key, wid, wid_ok ? "" : " (not read)", (unsigned long long)ev.result, ev.result == 0 ? " (0)" : "", ev.state, ev.hidden, ev.segi, ev.segn, ev.weapon,
+                (double)ev.timer, fr, (unsigned long long)(now - ev.at), ev.moved ? " | played by this mod in the bar's place" : "");
+        if (g_xp_snd_lines == XP_SND_LINES_MAX) xp_logx(mod, "sound", "%d sound lines written, no more this session", XP_SND_LINES_MAX);
+    }
+    if (g_xp_sq_lost && !g_xp_snd_lost_said) { g_xp_snd_lost_said = 1; xp_logx(mod, "sound", "%d sound request(s) were not stored (the queue was full)", g_xp_sq_lost); }
+}
+
+/* at init: hooks the UI sound request by name and says so */
+static void xp_snd_install(HfMod* mod)
+{
+    const HfApi* api = HF_API(mod);
+    size_t size = 0;
+    int rc;
+    if (api->module_base) (void)api->module_base("game.dll", &size);
+    g_xp_game_size = size;
+    rc = hf_hook_function_(mod, "PlayLoadoutSound", (void*)XpSndDetour, (void**)&g_xp_next_snd, 0);
+    LOG("xp-probe: the UI sound request (PlayLoadoutSound, game.dll+1327F50): %s",
+        rc == 0 ? "hooked by name, to record the XP bar's sounds and to play the secondary bar's sounds from this mod's tick" : "not hooked: the sound lines will be missing");
+}
+/* ==== XS END ================================================================================================================================ */
+
 HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
 {
     g_mod = mod;
@@ -5837,6 +7082,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     camo_init();
     if (g_root[0])
     {
+        shear_init(api, mod);
         LOG("install folder: %s", g_root);
         int changed = patch_file("progression-data.json", patch_package);
         g_prog_changed = changed;
@@ -5854,6 +7100,6 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     if (hf_on_mission_end(mod, mission_ended, NULL, 0) != 0) LOG("no mission-end event: held-weapon marks are never cleared");
     if (api->on(mod, HF_EVENT_ENTITIES_READY, entities_ready, NULL) != 0) LOG("no entities event: the underbarrel slots are not opened");
     if (!api->on_game_thread(mod, tick, NULL)) { api->log(mod, "no game-thread callback: nothing renamed or owned"); return 1; }
-    LOG("Arsenal Augmenter 0.9.1: ready");
+    LOG("Arsenal Augmenter 0.9.5: ready");
     return 0;
 }
