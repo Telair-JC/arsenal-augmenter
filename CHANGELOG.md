@@ -2,6 +2,13 @@
 
 Every value is listed old → new on the [Vanilla+ patch notes](https://telair-jc.github.io/helldivers-hotfixer/vanilla-plus.html), which cover just Gunplay Governor and Arsenal Augmenter. The [Complete patch notes](https://telair-jc.github.io/helldivers-hotfixer/) cover the whole modpack. "Old" is the game's own value.
 
+## 0.9.6 (beta)
+
+- The secondary weapon's XP bar now also plays at the end of a co-op mission. Tested solo; co-op testing is still to come.
+- PLAS-39 Accelerator Rifle: fixed it getting no mission XP
+- Newer HellForge versions now warn on the Mods page when Gunplay Governor is missing or switched off, since the two are required together
+- Much shorter log: lines left over from testing are gone
+
 ## 0.9.5 (beta)
 
 - LAS-22 Shear (Helldrivers Warbond mod): starts at level 1, and its heat sinks unlock with its levels (High Capacity at level 13 for 7,000 requisition, Rapid at level 24 for 25,000). Applied only while that mod is on.

@@ -696,6 +696,8 @@ static HfMod* g_mod;
 static char g_root[1024];
 
 #define LOG(...) HF_API(g_mod)->log(g_mod, __VA_ARGS__)
+/* 0.9.6: a line that only helped while a feature was being built; written by a diagnostics build only (AA_DIAG 1) */
+#define DLOG(...) do { if (AA_DIAG) LOG(__VA_ARGS__); } while (0)
 
 /* ---- the catalogue's child ids ------------------------------------------------------------------------------------ */
 
@@ -1695,6 +1697,7 @@ static void own_free(HfMod* mod)
     HfFn_AddItemAmount add = hf_fn_AddItemAmount(mod);
     void* account = hf_global_ProgressionManager(mod);
     if (!has || !add || !account) { g_owned_done = 1; LOG("the game's item functions are not the reviewed ones: nothing owned"); return; }
+    static int owned;
     int pending = 0;
     for (size_t w = 0; w < WEAPON_COUNT; w++)
         for (size_t i = 0; i < kWeapons[w].rule_count; i++)
@@ -1705,13 +1708,13 @@ static void own_free(HfMod* mod)
             if (has(account, id)) continue;
             add(account, id, 1, 0, NULL, 0);
             if (!has(account, id)) pending++;
-            else LOG("attachment %u owned for the session (weapon %u)", r->card, kWeapons[w].weapon);
+            else { owned++; DLOG("attachment %u owned for the session (weapon %u)", r->card, kWeapons[w].weapon); }
         }
-    if (!pending) g_owned_done = 1;
+    if (!pending) { g_owned_done = 1; LOG("%d free attachment(s) owned for the session", owned); }
     else if (++g_owned_ticks > 600)
     {
         g_owned_done = 1;
-        LOG("%d free attachment(s) could not be owned: the catalogue has no row for them (restart HellForge once)", pending);
+        LOG("%d free attachment(s) could not be owned: the catalogue has no row for them (restart HellForge once); %d owned for the session", pending, owned);
     }
 }
 
@@ -2589,6 +2592,7 @@ static void mastery_probe(HfMod* mod)
 {
     uintptr_t game = HF_API(mod)->module_base("game.dll", NULL);
     g_probe_done = 1;
+    if (!AA_DIAG) return;   /* 0.9.6: it only writes log lines */
     if (!game || !HF_API(mod)->code_matches(game + AT_MASTERY_LOOKUP, "48 83 EC 28 E8 57 2C FF FF 8B D0 48 8B 05"))
     { LOG("probe: the mastery lookup is not the reviewed code: nothing read"); return; }
     probe_one(mod, game, 0xAA035309u, "Liberator", 3);
@@ -2644,7 +2648,7 @@ static void sl_list(const char* tag, const uint8_t* p, uint32_t n, size_t stride
         memcpy(&id, p + (size_t)i * stride + at, 4);
         used += (size_t)snprintf(line + used, sizeof line - used, " %u", id);
     }
-    LOG("%s (%u):%s", tag, n, line);
+    DLOG("%s (%u):%s", tag, n, line);
 }
 static int sl_filter(HfMod* mod, uintptr_t level, uintptr_t ptr_at, uintptr_t cnt_at, size_t stride, size_t id_at, const uint32_t* banned, size_t nb, uint32_t L, const char* what, const char* who)
 {
@@ -2865,7 +2869,7 @@ static int make_record(HfMod* mod, size_t n)
     memcpy(root + 0x60, &lp, 8);
     memcpy(block, root, sizeof root);
     g_made_record[n] = (uintptr_t)block;
-    LOG("mastery record made for weapon %u: package %u (row %u), %u levels", np->weapon, np->package, row, nl);
+    DLOG("mastery record made for weapon %u: package %u (row %u), %u levels", np->weapon, np->package, row, nl);
     return 1;
 }
 
@@ -3051,7 +3055,7 @@ static void paint_diag(HfMod* mod, float dt)
     static float clock;
     static int stage;
     static const float kAt[] = {0.0f, 20.0f, 90.0f};
-    if (stage >= 3 || !g_next_mastery || !g_made_done) return;
+    if (!AA_DIAG || stage >= 3 || !g_next_mastery || !g_made_done) return;   /* 0.9.6: it only writes log lines */
     clock += dt;
     if (clock < kAt[stage]) return;
     LOG("paint diag: stage %d at %.0f s on the ship", stage, (double)clock);
@@ -3169,7 +3173,7 @@ static void log_places(const char* what, uintptr_t loadout)
 {
     uint32_t w[16];
     if (HF_API(g_mod)->read(loadout + 0x80, w, sizeof w) != 0) { LOG("loadout (%s): could not be read", what); return; }
-    LOG("loadout (%s) at %p, dwords 0x80..0xBC: %08X %08X %08X %08X | %08X %08X %08X %08X | %08X %08X %08X %08X | %08X %08X %08X %08X",
+    DLOG("loadout (%s) at %p, dwords 0x80..0xBC: %08X %08X %08X %08X | %08X %08X %08X %08X | %08X %08X %08X %08X | %08X %08X %08X %08X",
         what, (void*)loadout, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15]);
 }
 
@@ -3249,7 +3253,7 @@ typedef void (*AlphaFn)(uintptr_t element, float alpha);
 typedef void (*ColourFn)(uintptr_t element, const float* rgb);
 
 #define MAX_LEVELS 512
-static uint32_t g_lv_id[MAX_LEVELS], g_lv_val[MAX_LEVELS];
+static uint32_t g_lv_id[MAX_LEVELS], g_lv_val[MAX_LEVELS], g_lv_prog[MAX_LEVELS];   /* 0.9.6: g_lv_prog, the XP into that level */
 static int g_lv_n;
 static int g_lv_ok;   /* 0.28.8: the profile was read at least once */
 /* SHEAR_PROFILE_BEGIN */
@@ -3300,7 +3304,7 @@ static void refresh_levels(void)
     {
         double id = num(e, "id32"), lv = num(e, "level");
         if (id < 0 || lv < 0 || n >= MAX_LEVELS) continue;
-        g_lv_id[n] = (uint32_t)id; g_lv_val[n] = (uint32_t)lv; n++;
+        g_lv_id[n] = (uint32_t)id; g_lv_val[n] = (uint32_t)lv; g_lv_prog[n] = num(e, "progress") > 0 ? (uint32_t)num(e, "progress") : 0u; n++;
     }
     /* 0.28.8: the levels HellForge keeps for the weapons mods add (the CE-96 Lasgun) are in modPackageProgress */
     const cJSON* modlist = prog ? cJSON_GetObjectItemCaseSensitive((cJSON*)prog, "modPackageProgress") : NULL;
@@ -3310,7 +3314,7 @@ static void refresh_levels(void)
         double id = num(e, "id32"), lv = num(e, "level");
         if (id == (double)SHEAR_PACKAGE) shear_profile(e);
         if (id < 0 || lv < 0 || n >= MAX_LEVELS) continue;
-        g_lv_id[n] = (uint32_t)id; g_lv_val[n] = (uint32_t)lv; n++;
+        g_lv_id[n] = (uint32_t)id; g_lv_val[n] = (uint32_t)lv; g_lv_prog[n] = num(e, "progress") > 0 ? (uint32_t)num(e, "progress") : 0u; n++;
     }
     if (prog && list) g_lv_ok = 1;
     cJSON_Delete(root);
@@ -4138,7 +4142,7 @@ static int frame_allows(uintptr_t mgr)
         {
             uint32_t w[6];
             if (HF_API(g_mod)->read(mgr + PROGRESS_ROWS + (uintptr_t)at[k] * PROGRESS_ROW, w, sizeof w) != 0) continue;
-            LOG("table row %zu: %08X %08X %08X %08X %08X %08X", at[k], w[0], w[1], w[2], w[3], w[4], w[5]);
+            DLOG("table row %zu: %08X %08X %08X %08X %08X %08X", at[k], w[0], w[1], w[2], w[3], w[4], w[5]);
         }
     }
     return g_frame != FRAME_SHIFTED;
@@ -4169,7 +4173,7 @@ static void CardDetour(uintptr_t card, uint8_t shown)
         {
             int mine = 0;
             for (size_t k = 0; k < sizeof kNewPackages / sizeof kNewPackages[0] && k < 32; k++) mine |= kNewPackages[k].weapon == item;
-            LOG("card call #%ld: item %u (%08X) shown %u, this mod's secondary: %s%s", (long)n, item, item, (unsigned)shown, mine ? "yes" : "no",
+            DLOG("card call #%ld: item %u (%08X) shown %u, this mod's secondary: %s%s", (long)n, item, item, (unsigned)shown, mine ? "yes" : "no",
                 mine ? (secondary_level(item) ? ", level known" : ", level 0 / not in profile") : "");
         }
         for (size_t i = 0; i < sizeof kNewPackages / sizeof kNewPackages[0] && i < 32; i++)
@@ -4204,12 +4208,12 @@ static void CardDetour(uintptr_t card, uint8_t shown)
                 if (!card_is_filled(frames, count, g_game_base))
                 {
                     static volatile LONG emptied;
-                    if (emptied < 12 && InterlockedIncrement(&emptied) <= 12) LOG("card level: weapon %u's card is being emptied: its level is hidden", item);
+                    if (emptied < 12 && InterlockedIncrement(&emptied) <= 12) DLOG("card level: weapon %u's card is being emptied: its level is hidden", item);
                     break;
                 }
                 shown = 1;
                 static volatile LONG forced;
-                if (forced < 12 && InterlockedIncrement(&forced) <= 12) LOG("card level: weapon %u shown (LVL %d)", item, level);
+                if (forced < 12 && InterlockedIncrement(&forced) <= 12) DLOG("card level: weapon %u shown (LVL %d)", item, level);
             }
             break;
         }
@@ -4502,7 +4506,7 @@ static void cf_dump_mesh(uint32_t ent, int m, const CfCand* c, int nc)
 }
 static void cf_dump_ent(uint32_t ent, const char* label, const CfCand* c, int nc)
 {
-    if ((!AA_DIAG && !g_cf_report) || !cf_engine() || !ent || g_dump_lines > 120) return;
+    if (!AA_DIAG || !cf_engine() || !ent || g_dump_lines > 120) return;
     if (!g_probe_veh) g_probe_veh = AddVectoredExceptionHandler(1, cf_veh);
     if (!g_probe_veh) return;
     static int once;
@@ -4681,7 +4685,7 @@ static void cf_paint_spk(const void* entry, uint32_t ent)
     /* 0.26.28: the 0.26.27 dump showed the loader is one mesh with the single class 988F5A41 (slot 0: material DB06A03F173FD2FC, tag 6B9F3336); the game
      * paints that class for no weapon, so the loader keeps its default colour. The optic classes the game applies to this entity match nothing on it. */
     cf_clone_paint(entry, 0x988F5A41u, ent);
-    static int xh; if (xh++ < 6) LOG("Camo extras: speedloader entity %X (unit B96CC3B704A76464) painted under 988F5A41", (unsigned)ent);
+    static int xh; if (xh++ < 6) DLOG("Camo extras: speedloader entity %X (unit B96CC3B704A76464) painted under 988F5A41", (unsigned)ent);
 }
 static void cf_live_spk(uint32_t bent, const void* e0);
 /* 0.28.10: for the Redeemer, Verdict and Peacemaker: the paint entries the camo offers (class and resource), and for each entity of the weapon that is new
@@ -4882,7 +4886,7 @@ static int cf_mat_classes(uint32_t ent, const uint64_t* mats, int nmat, uint32_t
                 for (int q = 0; q < nmat; q++) if (v == mats[q] && hn + 30 < sizeof hit) hn += (size_t)snprintf(hit + hn, sizeof hit - hn, "slot%d+%zX=%016llX ", sl, o, (unsigned long long)v);
             }
         }
-        if (log_it && first && mlog < 160) { mlog++; LOG("Camo magazine: entity %X mesh %d classes %s| slot materials %s%s%s", (unsigned)ent, m, cs, mt, hn ? "| MATCH " : "", hit); }
+        if (log_it && first && mlog < 160) { mlog++; DLOG("Camo magazine: entity %X mesh %d classes %s| slot materials %s%s%s", (unsigned)ent, m, cs, mt, hn ? "| MATCH " : "", hit); }
         if (!hn) continue;
         for (uint32_t i = 0; i < n; i++)
         {
@@ -4920,7 +4924,7 @@ static void cf_pistol_magazine(uintptr_t paint, const uint32_t* ents, int n, int
                 uint64_t rs = 0;
                 logged++;
                 HF_API(g_mod)->read(t6->addr + 8, &rs, 8);
-                LOG("Camo magazine: kind %d, entity %X: class %08X painted with table 6 (resource %016llX)", kind, (unsigned)ents[j], (unsigned)cls[i], (unsigned long long)rs);
+                DLOG("Camo magazine: kind %d, entity %X: class %08X painted with table 6 (resource %016llX)", kind, (unsigned)ents[j], (unsigned)cls[i], (unsigned long long)rs);
             }
         }
     }
@@ -4955,10 +4959,10 @@ static void sen_live_paint(void* mgr, uint32_t idx, void* paint, int magfix)
     if (g_senlive_logged < 12)
     {
         g_senlive_logged++;
-        LOG("Camo live paint: idx %u, %d attachment entities (+08 %X +0C %X +28 %X +44 %X +60 %X +64 %X), camo entries at %d %d %d", (unsigned)idx, n,
+        DLOG("Camo live paint: idx %u, %d attachment entities (+08 %X +0C %X +28 %X +44 %X +60 %X +64 %X), camo entries at %d %d %d", (unsigned)idx, n,
             (unsigned)live[2], (unsigned)live[3], (unsigned)live[10], (unsigned)live[17], (unsigned)live[24], (unsigned)live[25], ce[0], ce[1], ce[2]);
     }
-    if (g_cf_report) cf_report_pistol(mgr, idx, (uintptr_t)paint, ents, n);
+    if (AA_DIAG && g_cf_report) cf_report_pistol(mgr, idx, (uintptr_t)paint, ents, n);
     for (int j = 0; j < n; j++)
         for (int i = 0; i < 3; i++)
             if (ce[i] >= 0) cf_paint_safe((void*)((uintptr_t)paint + 0x28u * (uintptr_t)ce[i]), ents[j]);
@@ -4998,7 +5002,7 @@ static void PaintApplyDetour(void* mgr, uint32_t idx, void* paint)
         api->read((uintptr_t)mgr + 0x290, &tbl, 8);
         if (tbl) api->read((uintptr_t)tbl + 8u * idx, &desc, 8);
         if (desc) api->read((uintptr_t)desc, &res, 8);
-        if (g_paint_logged < 400)
+        if (AA_DIAG && g_paint_logged < 400)
         {
             g_paint_logged++;
             api->read((uintptr_t)mgr + 0x2a0, &inst, 8);
@@ -5146,7 +5150,7 @@ static void PaintEntryDetour(void* entry, uint32_t ent)
                         r->nkids = cf_scan_kids((uintptr_t)entry, ent, r->ents, r->n, r->kids, 8);
                         { static int dn; if (dn++ < 40) { cf_dump_ent(ent, "body", c, nc); for (int i = 0; i < r->n; i++) cf_dump_ent(r->ents[i], r->mag[i] ? "magazine" : "attachment", c, nc); } }
                     }
-                    if (g_sen_fixed++ < 8) LOG("Camo fix: body %X, %d attachment entities (%d magazine)%s", (unsigned)ent, r->n, nm, r->magfix ? ", magazine fix on" : "");
+                    if (g_sen_fixed++ < 8) DLOG("Camo fix: body %X, %d attachment entities (%d magazine)%s", (unsigned)ent, r->n, nm, r->magfix ? ", magazine fix on" : "");
                 }
             }
         }
@@ -5175,7 +5179,7 @@ static void PaintEntryDetour(void* entry, uint32_t ent)
                     cf_clone_paint(entry, 0x161021F9u, ent);
                     for (int j = 0; j < r->n; j++) cf_paint_extras(entry, r->ents[j]);
                     for (int j = 0; j < r->nkids; j++) cf_paint_extras(entry, r->kids[j]);
-                    { static int xn; if (xn++ < 8) LOG("Camo extras: body %X and %d attachment entities painted with the extra classes", (unsigned)ent, r->n); }
+                    { static int xn; if (xn++ < 8) DLOG("Camo extras: body %X and %d attachment entities painted with the extra classes", (unsigned)ent, r->n); }
                 }
         if (cls == 0x7C4A4A11u)
             for (int i = 0; i < 8; i++)
@@ -5498,7 +5502,7 @@ static void watch_screens(void)
     if ((presenter != last_presenter || top != last_top) && lines < 120)
     {
         lines++;
-        LOG("screen: presenter %u, menu top %u (was %u, %u)", presenter, top, last_presenter, last_top);
+        DLOG("screen: presenter %u, menu top %u (was %u, %u)", presenter, top, last_presenter, last_top);
     }
     xb_on_screen(presenter, last_presenter);
     last_presenter = presenter;
@@ -5625,7 +5629,7 @@ static void ScreenTickDetour(uintptr_t screen)
     static int shown;
     if (g_presenter == 14 && screen != g_screen)
     {
-        if (shown < 8) { shown++; LOG("mission equipment screen found at %p (reset routine)", (void*)screen); }
+        if (shown < 8) { shown++; DLOG("mission equipment screen found at %p (reset routine)", (void*)screen); }
         g_screen = screen;
         fix_screen(screen, "found");
     }
@@ -5637,7 +5641,7 @@ static uintptr_t ScreenFindDetour(uintptr_t screen, uintptr_t id)
     static int shown;
     if (g_presenter == 14 && screen != g_screen)
     {
-        if (shown < 6) { shown++; LOG("mission equipment screen found at %p (player lookup)", (void*)screen); }
+        if (shown < 6) { shown++; DLOG("mission equipment screen found at %p (player lookup)", (void*)screen); }
         g_screen = screen;
         fix_screen(screen, "found");
     }
@@ -5882,9 +5886,10 @@ static void extra_packages(void* player, void* array, const uint32_t* ids)
     if (!list) { LOG("mission report: the game gave no progressedPackages list: nothing added"); return; }
     uint32_t primary = primary_package(ids[0]);
     const char* primary_from = "the game's data";
-    if (!primary)
-        for (size_t n = 0; n < sizeof kNewPackages / sizeof kNewPackages[0]; n++)
-            if (kNewPackages[n].weapon == ids[0]) { primary = kNewPackages[n].package; primary_from = "the pack's own package"; break; }
+    /* a primary of kNewPackages is paid with its own package even when the game's data names one: the PLAS-39's names
+     * 1287007738, a package that no level table defines, so its XP was dropped */
+    for (size_t n = 0; n < sizeof kNewPackages / sizeof kNewPackages[0]; n++)
+        if (ids[0] && kNewPackages[n].weapon == ids[0] && (kNewPackages[n].primary || !primary)) { primary = kNewPackages[n].package; primary_from = "the pack's own package"; break; }
     /* the weapon of kNewPackages (not the primary) the local Helldiver held last in this mission */
     int held = -1;
     uint32_t best = 0;
@@ -6128,7 +6133,7 @@ static void open_slot(HfMod* mod, const SlotJob* job)
         if (slots[i] == job->slot) has = 1;
         if (slots[i] == 0 && first_empty < 0) first_empty = i;
     }
-    LOG("weapon %016llX: slots now %u %u %u %u %u %u %u %u %u %u", weapon, slots[0], slots[1], slots[2], slots[3], slots[4],
+    DLOG("weapon %016llX: slots now %u %u %u %u %u %u %u %u %u %u", weapon, slots[0], slots[1], slots[2], slots[3], slots[4],
         slots[5], slots[6], slots[7], slots[8], slots[9]);
     uint32_t defaults[20];
     int default_at = -1, default_free = -1;
@@ -6142,9 +6147,9 @@ static void open_slot(HfMod* mod, const SlotJob* job)
         if (defaults[i] == job->slot) default_at = i;
         if (defaults[i] == 0 && defaults[i + 1] == 0 && default_free < 0) default_free = i;
     }
-    LOG("weapon %016llX: defaults now %u/%u %u/%u %u/%u %u/%u %u/%u", weapon, defaults[0], defaults[1], defaults[2], defaults[3],
+    DLOG("weapon %016llX: defaults now %u/%u %u/%u %u/%u %u/%u %u/%u", weapon, defaults[0], defaults[1], defaults[2], defaults[3],
         defaults[4], defaults[5], defaults[6], defaults[7], defaults[8], defaults[9]);
-    if (has) { LOG("weapon %016llX: slot %u is already there: nothing changed", weapon, job->slot); return; }
+    if (has) { DLOG("weapon %016llX: slot %u is already there: nothing changed", weapon, job->slot); return; }
     if (first_empty < 0) { LOG("weapon %016llX: no empty slot entry for slot %u: nothing changed", weapon, job->slot); return; }
     {
         HfField f = HF_FIELD_AT(WeaponCustomization, slots, first_empty);
@@ -6374,7 +6379,7 @@ static int log_units(HfMod* mod, HfRef e)
     memset(&a, 0, sizeof a); memset(&b, 0, sizeof b); memset(&c, 0, sizeof c); memset(&d, 0, sizeof d);
     int ra = HF_API(mod)->get_live(mod, e, &fu, &a), rb = HF_API(mod)->get_live(mod, e, &fm, &b);
     int rc = HF_API(mod)->get_live(mod, e, &fz, &c), rd = HF_API(mod)->get_live(mod, e, &fo, &d);
-    LOG("units of weapon %016llX: unit %s%016llX magazine %s%016llX muzzle %s%016llX optic %s%016llX", weapon,
+    DLOG("units of weapon %016llX: unit %s%016llX magazine %s%016llX muzzle %s%016llX optic %s%016llX", weapon,
         ra ? "" : "(unread) ", (unsigned long long)a.now.u64, rb ? "" : "(unread) ", (unsigned long long)b.now.u64,
         rc ? "" : "(unread) ", (unsigned long long)c.now.u64, rd ? "" : "(unread) ", (unsigned long long)d.now.u64);
     return (ra != 0) + (rb != 0) + (rc != 0) + (rd != 0);
@@ -6431,7 +6436,7 @@ static void entities_ready(HfMod* mod, HfEvent event, void* user)
  * animation asks the game's UI sound request for each sound, in the same states and with the same keys for any weapon.
  *
  * How: the game's XP animation worker (game.dll+0x1A102D0, widget, item id) is called once with the secondary's item id, on the game thread,
- * on the ship, in solo sessions only, once for each mission end, after the primary's bar has shown and finished and the widget has stayed idle for
+ * on the ship, once for each mission end, after the primary's bar has shown and finished and the widget has stayed idle for
  * XB_GAP_MS (half a second). If the primary has no bar this mission (the widget never became active and the post-mission screens have been closed
  * for XB_NOBAR_MS), the same call is made once the widget is idle.
  *
@@ -6446,7 +6451,12 @@ static void entities_ready(HfMod* mod, HfEvent event, void* user)
  * +0x12FC against the records' first dwords); for a primary that has no record there (a weapon of a mod), the first records of the list must have the
  * layout read instead. If either check fails, nothing is written and nothing is called.
  *
- * It sends no RPC, never touches a row, the validity byte or the pending byte. Every step is in the log with the tag "XP bar:". */
+ * Co-op (0.9.6): each game runs the bar for its own player only. Alone and as the host, the mission's reply has put the secondary's new XP in its row.
+ * For a player who joined, the game is only told about the weapons it knows itself, so the row still holds what it held before the mission, while the
+ * player's own HellForge has saved the new XP in the profile. There the row's current pair becomes its previous one and the profile's becomes its
+ * current one (xb_joiner_row), which is what the reply does for a host.
+ *
+ * It sends no RPC and never touches the validity byte or the pending byte. Every step is in the log with the tag "XP bar:". */
 
 #define XB_LINES_MAX    400
 #define XB_ROOT_SLOT    0x346D538u   /* read64(game.dll + this) = root */
@@ -6469,6 +6479,7 @@ static void entities_ready(HfMod* mod, HfEvent event, void* user)
 #define XB_CAT_MAX      4096u
 #define XB_NONE         0xFFFFFFFFu
 #define XB_GAP_MS       500ull       /* the widget idle for this long after the primary's bar before the secondary's bar starts */
+#define XB_JOINER_MS    10000ull     /* a player who joined: the host's result can reach the profile this long after the primary's bar */
 #define XB_NOBAR_MS     2500ull      /* the screens closed and no bar of the primary's showed within this long: the primary has none this mission */
 
 typedef void (*XbWorkerFn)(void* widget, uint32_t item);
@@ -6491,6 +6502,8 @@ static int       g_xb_lines, g_xb_phase, g_xb_mission, g_xb_attempts, g_xb_attem
 static ULONGLONG g_xb_t0, g_xb_idle_since, g_xb_idle_first, g_xb_call_at, g_xb_note, g_xb_screens_at, g_xb_ended_at;
 static uintptr_t g_xb_root;
 static uint32_t  g_xb_sec_item;
+static uint32_t  g_xb_before[32][2];   /* 0.9.6: what each secondary's row held as the mission started: its level and its XP into it */
+static uint32_t  g_xb_before_ok;       /* a bit for each that could be read */
 
 static void xb_log(HfMod* mod, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 static void xb_log(HfMod* mod, const char* fmt, ...)
@@ -6733,6 +6746,34 @@ static void xb_call(HfMod* mod, const XbWidget* w, uint32_t prim_item, uint32_t 
     g_xb_phase = XB_WATCH;
 }
 
+/* a player who joined: the row's four values from the profile, when the profile has more XP than the row. 1: done, 0: the profile has no more (yet) */
+static int xb_joiner_row(HfMod* mod, uintptr_t mgr, uint32_t row, uint32_t pk, uint32_t rv[6])
+{
+    const HfApi* api = HF_API(mod);
+    static ULONGLONG read_at;
+    ULONGLONG now = GetTickCount64();
+    uint32_t next[4], back[4] = {0, 0, 0, 0};
+    uintptr_t at = mgr + PROGRESS_ROWS + (uintptr_t)row * PROGRESS_ROW + 8;
+    int i;
+    if (read_at && now - read_at < 1000ull) return 0;
+    read_at = now;
+    g_lv_at = 0;   /* the profile as it is saved now */
+    refresh_levels();
+    for (i = 0; i < g_lv_n; i++) if (g_lv_id[i] == pk) break;
+    if (i >= g_lv_n || g_lv_val[i] < rv[2] || (g_lv_val[i] == rv[2] && g_lv_prog[i] <= rv[3])) return 0;
+    if (!frame_allows(mgr)) return 0;
+    next[0] = g_lv_val[i]; next[1] = g_lv_prog[i]; next[2] = rv[2]; next[3] = rv[3];
+    if (api->write(at, next, sizeof next) != 0 || api->read(at, back, sizeof back) != 0 || memcmp(next, back, sizeof next) != 0)
+    {
+        api->write(at, &rv[2], sizeof next);
+        xb_note(mod, "the secondary's row could not be written", 1);
+        return 0;
+    }
+    memcpy(&rv[2], next, sizeof next);
+    xb_log(mod, "joined session: the secondary's row %u takes the XP this player's profile was paid: level %u at %u > level %u at %u", row, next[2], next[3], next[0], next[1]);
+    return 1;
+}
+
 /* the guards; returns after the call or with the reason it was not made */
 static void xb_try(HfMod* mod, const XbWidget* w)
 {
@@ -6745,7 +6786,6 @@ static void xb_try(HfMod* mod, const XbWidget* w)
     int idx = -1;
     memset(&sess, 0, sizeof sess);
     if (api->session) api->session(mod, &sess);
-    if (sess.role == HF_SESSION_HOST || sess.role == HF_SESSION_JOINER) { xb_note(mod, "this is a co-op session: the secondary's bar runs in solo only", 1); return; }
     if (api->game_state(mod) != HF_STATE_SHIP) { xb_note(mod, "the game is not on the ship", 0); return; }
     if (g_xb_attempted == g_xb_mission) { xb_note(mod, "already done for this mission end", 1); return; }
     if (w->root != g_xb_root) { xb_note(mod, "the widget is not the object the primary's bar ran on", 1); return; }
@@ -6759,6 +6799,13 @@ static void xb_try(HfMod* mod, const XbWidget* w)
     if (!pkg_row_known((size_t)idx, &row)) { xb_note(mod, "the secondary's row is not known this session", 1); return; }
     if (!mgr || api->read(mgr + PROGRESS_ROWS + (uintptr_t)row * PROGRESS_ROW, rv, sizeof rv) != 0) { xb_note(mod, "the secondary's row could not be read", 0); return; }
     if (rv[0] != pk) { snprintf(why, sizeof why, "the row's package id is %08X, not %08X", rv[0], pk); xb_note(mod, why, 1); return; }
+    if (sess.role == HF_SESSION_JOINER && (!(g_xb_before_ok & (1u << idx)) || (rv[2] == g_xb_before[idx][0] && rv[3] == g_xb_before[idx][1])) &&
+        !xb_joiner_row(mod, mgr, row, pk, rv))
+    {
+        int late = g_xb_idle_first && GetTickCount64() - g_xb_idle_first >= XB_JOINER_MS;
+        if (g_xb_phase != XB_DONE) xb_note(mod, "this player's profile has no new XP for the secondary", late);
+        return;
+    }
     if (rv[2] == rv[4] && rv[3] == rv[5]) { xb_note(mod, "the secondary's row has no gain to show (current equals previous)", 1); return; }
     if (rv[2] < rv[4]) { xb_note(mod, "the secondary's current level is below its previous one", 1); return; }
     if (rv[2] - rv[4] > 8u) { xb_note(mod, "the secondary crossed more than 8 levels: not shown", 1); return; }
@@ -6870,7 +6917,17 @@ static void xb_on_mission(HfMod* mod, int ended)
     const HfApi* api = HF_API(mod);
     uint32_t loadout[3] = {0, 0, 0};
     uintptr_t prof;
-    if (!ended) { g_xb_phase = XB_OFF; return; }
+    if (!ended)
+    {
+        uintptr_t mgr = g_game_base ? read_pointer(g_game_base + CAT_MGR_RVA) : 0;
+        uint32_t row = 0;
+        g_xb_phase = XB_OFF;
+        g_xb_before_ok = 0;
+        for (size_t i = 0; mgr && i < sizeof kNewPackages / sizeof kNewPackages[0] && i < 32; i++)
+            if (pkg_row_known(i, &row) && api->read(mgr + PROGRESS_ROWS + (uintptr_t)row * PROGRESS_ROW + 8, g_xb_before[i], 8) == 0) g_xb_before_ok |= 1u << i;
+        return;
+    }
+    g_xb_idle_first = 0;
     prof = (uintptr_t)hf_global_Profile(mod);
     g_xb_mission++;
     g_xb_ended_at = GetTickCount64();
@@ -6880,7 +6937,7 @@ static void xb_on_mission(HfMod* mod, int ended)
     g_xb_sec_item = 0;
     if (prof && api->read(prof + 0x40, loadout, sizeof loadout) == 0) g_xb_sec_item = loadout[1];
     g_xb_phase = XB_WAIT_START;
-    xb_log(mod, "armed for mission end %d (secondary item %08X): it waits for the primary's bar to show and finish, or for the post-mission screens to close with no bar, then shows the secondary's bar once, in solo only",
+    xb_log(mod, "armed for mission end %d (secondary item %08X): it waits for the primary's bar to show and finish, or for the post-mission screens to close with no bar, then shows the secondary's bar once",
            g_xb_mission, g_xb_sec_item);
 }
 
@@ -7100,6 +7157,6 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     if (hf_on_mission_end(mod, mission_ended, NULL, 0) != 0) LOG("no mission-end event: held-weapon marks are never cleared");
     if (api->on(mod, HF_EVENT_ENTITIES_READY, entities_ready, NULL) != 0) LOG("no entities event: the underbarrel slots are not opened");
     if (!api->on_game_thread(mod, tick, NULL)) { api->log(mod, "no game-thread callback: nothing renamed or owned"); return 1; }
-    LOG("Arsenal Augmenter 0.9.5: ready");
+    LOG("Arsenal Augmenter 0.9.6: ready");
     return 0;
 }
