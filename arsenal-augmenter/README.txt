@@ -1,4 +1,4 @@
-Arsenal Augmenter 0.9.6 beta (HellForge shared gameplay mod)
+Arsenal Augmenter 0.9.7 beta (HellForge shared gameplay mod)
 Part of the Helldivers Hotfixer Modpack (https://github.com/Telair-JC/helldivers-hotfixer). Required together with Gunplay Governor.
 In: Complete Experience and Vanilla+ Experience.
 
@@ -10,6 +10,8 @@ WHAT IT DOES
     appropriate attachment options to improve usability.
   - The secondary weapon's XP bar plays after the primary weapon's at the end of a mission, with the game's own sounds, in solo and
     in co-op.
+  - The primary weapons that this mod gives levels (M90A, StA-11, StA-52, M7S, MA5C, PLAS-39 and Hot-Shot) show their XP bar at
+    the end of a mission too, before the secondary's.
   - Out-of-universe primary weapons gain their own level progression, mission experience, camo support, and occasionally some
     theme-appropriate attachment options.
   - Sights and attachments are repositioned on several weapons to improve weapon look and feel.
@@ -42,7 +44,7 @@ HOW IT WORKS
   order is not touched and the log says so.
 
 INSTALL
-  1. Put arsenal-augmenter-0.9.6.zip in <HellForge>\mods (keep it as the zip).
+  1. Put arsenal-augmenter-0.9.7.zip in <HellForge>\mods (keep it as the zip).
   2. Switch it on on the Mods page.
   3. Start a session once, then close and restart the game (and HellForge) once so the new weapon slots are picked up.
 

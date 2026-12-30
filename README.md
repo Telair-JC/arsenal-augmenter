@@ -4,7 +4,7 @@ Gives you more options to customize your weapons, without leaving the design spa
 
 Part of the **Helldivers Hotfixer Modpack**, a set of HellForge mods for Helldivers 2 ([github.com/Telair-JC/helldivers-hotfixer](https://github.com/Telair-JC/helldivers-hotfixer)). Required together with Gunplay Governor. Included in: Complete Experience and Vanilla+ Experience.
 
-**Version 0.9.6 (beta).** Patch notes: [Complete](https://telair-jc.github.io/helldivers-hotfixer/complete.html), [Vanilla+](https://telair-jc.github.io/helldivers-hotfixer/vanilla-plus.html). Per-mod changes: [CHANGELOG.md](CHANGELOG.md).
+**Version 0.9.7 (beta).** Patch notes: [Complete](https://telair-jc.github.io/helldivers-hotfixer/complete.html), [Vanilla+](https://telair-jc.github.io/helldivers-hotfixer/vanilla-plus.html). Per-mod changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it does
 
@@ -15,6 +15,7 @@ Part of the **Helldivers Hotfixer Modpack**, a set of HellForge mods for Helldiv
 - The CE-96 Lasgun (HELLDIVERS X DUNE warbond mod) starts with no optic, underbarrel or muzzle attachment, and the LAS-55 Partisan (Laser DMR mod) starts with no muzzle attachment.
 - The LAS-22 Shear (Helldrivers Warbond mod) starts at level 1 and shows each heat sink once: the High Capacity unlocks at level 13 for 7,000 requisition and the Rapid at level 24 for 25,000.
 - The secondary weapon's XP bar plays after the primary weapon's at the end of a mission, with the game's own sounds, in solo and in co-op.
+- The primary weapons that this mod gives levels (M90A, StA-11, StA-52, M7S, MA5C, PLAS-39 and Hot-Shot) show their XP bar at the end of a mission too, before the secondary's.
 - Sights and attachments are repositioned on several weapons to improve weapon look and feel.
 - Some weapons received adjustments to rails and animations to support more attachment options.
 - Numerous small graphics adjustments to make weapons bug-free and act as you'd expect.
@@ -31,7 +32,7 @@ The three camos are copies of Arctic Camo with recoloured material tables (hellf
 
 ## Install
 
-1. Put `arsenal-augmenter-0.9.6.zip` in `<HellForge>\mods` (keep it as the zip).
+1. Put `arsenal-augmenter-0.9.7.zip` in `<HellForge>\mods` (keep it as the zip).
 2. Switch it on on the Mods page.
 3. Start a session once, then close and restart the game (and HellForge) once so the new weapon slots are picked up.
 
@@ -72,6 +73,6 @@ The patch files hold Arrowhead's own game bytes, so do not upload this folder or
 
 1. Put the unpacked `arsenal-augmenter` folder (with its `data` folder) in `<HellForge>\mods` and leave it switched off. Remove any zip copy of the same mod: two copies of one id load neither.
 2. Run `HellForge.Cli package-mod --mod mods\arsenal-augmenter` from the HellForge folder, or use **Prepare for sharing** in the mod's ⋮ menu, or run `prepare-for-sharing.bat`. Run it from inside `mods`: from outside (with `--out`) the recipe names only Steam's build, while from inside it also names HellForge's pinned game copy, so players need no Steam download. `prepare-for-sharing.bat check` only reports which bytes are the game's.
-3. Upload `<HellForge>\exports\arsenal-augmenter-0.9.6.zip` to the Release.
+3. Upload `<HellForge>\exports\arsenal-augmenter-0.9.7.zip` to the Release.
 
 Prepare for sharing refuses to write a zip if the recipe would not rebuild the files exactly.

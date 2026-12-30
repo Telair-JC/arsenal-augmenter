@@ -6456,6 +6456,10 @@ static void entities_ready(HfMod* mod, HfEvent event, void* user)
  * player's own HellForge has saved the new XP in the profile. There the row's current pair becomes its previous one and the profile's becomes its
  * current one (xb_joiner_row), which is what the reply does for a host.
  *
+ * A primary of this mod (kNewPackages, primary 1): the game finds no mastery record for it either, so it shows no bar for it. This mod then runs the
+ * bar twice, by the same call: for the primary first (g_xb_turn), then for the secondary. When the game does show a bar of its own, or the primary's
+ * cannot be shown, only the secondary's turn is left.
+ *
  * It sends no RPC and never touches the validity byte or the pending byte. Every step is in the log with the tag "XP bar:". */
 
 #define XB_LINES_MAX    400
@@ -6480,6 +6484,7 @@ static void entities_ready(HfMod* mod, HfEvent event, void* user)
 #define XB_NONE         0xFFFFFFFFu
 #define XB_GAP_MS       500ull       /* the widget idle for this long after the primary's bar before the secondary's bar starts */
 #define XB_JOINER_MS    10000ull     /* a player who joined: the host's result can reach the profile this long after the primary's bar */
+#define XB_OWN_MS       1000ull      /* the same wait for a primary of this mod: the game has no record of it, so it shows no bar (its bars start about 0.3 s after) */
 #define XB_NOBAR_MS     2500ull      /* the screens closed and no bar of the primary's showed within this long: the primary has none this mission */
 
 typedef void (*XbWorkerFn)(void* widget, uint32_t item);
@@ -6496,12 +6501,15 @@ typedef uintptr_t (*XbItemRecFn)(uint64_t);
 #endif
 
 typedef struct { int ok; uintptr_t root; uint8_t pending, hidden, valid, defer, cflag; uint32_t state, segn, segi, w0, wa8; } XbWidget;
+enum { XB_PRIMARY = 0, XB_SECONDARY = 1 };   /* also their places in the loadout */
 enum { XB_OFF = 0, XB_WAIT_START, XB_WAIT_END, XB_WAIT_IDLE, XB_WATCH, XB_DONE };
 
-static int       g_xb_lines, g_xb_phase, g_xb_mission, g_xb_attempts, g_xb_attempted, g_xb_marks;
+static int       g_xb_lines, g_xb_phase, g_xb_mission, g_xb_attempts, g_xb_attempted[2], g_xb_marks;
 static ULONGLONG g_xb_t0, g_xb_idle_since, g_xb_idle_first, g_xb_call_at, g_xb_note, g_xb_screens_at, g_xb_ended_at;
 static uintptr_t g_xb_root;
-static uint32_t  g_xb_sec_item;
+static uint32_t  g_xb_item[2];         /* the primary and the secondary the mission ended with */
+static int       g_xb_turn;            /* whose bar this mod runs next: XB_PRIMARY or XB_SECONDARY */
+static uint32_t  g_xb_wait_ms;         /* how long after the screens closed the game's own bar is waited for */
 static uint32_t  g_xb_before[32][2];   /* 0.9.6: what each secondary's row held as the mission started: its level and its XP into it */
 static uint32_t  g_xb_before_ok;       /* a bit for each that could be read */
 
@@ -6553,13 +6561,36 @@ static int xb_idle(const XbWidget* w)
     return w->ok && w->pending == 0 && w->hidden == 1 && w->state == 0 && w->defer == 0 && (w->w0 & 0x10u) == 0 && (w->wa8 & 0x7FFu) == 0 && w->valid == 1;
 }
 
-static void xb_note(HfMod* mod, const char* why, int permanent)
+static const char* xb_who(void) { return g_xb_turn == XB_PRIMARY ? "primary" : "secondary"; }
+
+/* the weapon's place in kNewPackages (-1: not one of this mod's primaries, or secondaries) */
+static int xb_own(uint32_t weapon, int turn)
 {
+    for (size_t i = 0; i < sizeof kNewPackages / sizeof kNewPackages[0]; i++)
+        if (weapon && kNewPackages[i].weapon == weapon && (kNewPackages[i].primary != 0) == (turn == XB_PRIMARY)) return (int)i;
+    return -1;
+}
+
+/* this turn is over, with or without a bar: the secondary's follows the primary's, and nothing follows the secondary's */
+static void xb_turn_over(void)
+{
+    if (g_xb_turn != XB_PRIMARY) { g_xb_phase = XB_DONE; return; }
+    g_xb_turn = XB_SECONDARY;
+    g_xb_phase = XB_WAIT_IDLE;
+    g_xb_idle_since = 0;
+    g_xb_idle_first = GetTickCount64();
+    g_xb_note = 0;
+}
+
+static void xb_note(HfMod* mod, const char* what, int permanent)
+{
+    char why[220];
     ULONGLONG now = GetTickCount64();
+    snprintf(why, sizeof why, "the %s: %s", xb_who(), what);
     if (permanent)
     {
-        xb_log(mod, "no bar for this mission end: %s", why);
-        g_xb_phase = XB_DONE;
+        xb_log(mod, "no bar for %s", why);
+        xb_turn_over();
         return;
     }
     if (now - g_xb_note >= 5000ull)
@@ -6640,7 +6671,7 @@ static int xb_worker_call(HfMod* mod, uintptr_t wd, uint32_t item, uint32_t prim
     uint32_t back_link = 0, back_cnt = 0;
     uint64_t back_arr = 0;
 
-    if (!rec) { xb_log(mod, "not called: this mod made no mastery record for the secondary (its package was not in the file the game was served?)"); return 0; }
+    if (!rec) { xb_log(mod, "not called: this mod made no mastery record for the weapon (its package was not in the file the game was served?)"); return 0; }
     if (api->read(rec, made, sizeof made) != 0) { xb_log(mod, "not called: this mod's record %llX could not be read", (unsigned long long)rec); return 0; }
     memcpy(&m0, made, 4); memcpy(&m4, made + 4, 4); memcpy(&levels, made + 0x60, 8); memcpy(&nl, made + 0x68, 4);
     if (m0 != pk || m4 != row || !levels || nl < 1 || nl > 64)
@@ -6653,7 +6684,7 @@ static int xb_worker_call(HfMod* mod, uintptr_t wd, uint32_t item, uint32_t prim
     ir = xb_item_record(mod, item, &cat);
     if (!ir || api->read(ir + XB_ITEM_LINK, &link, 4) != 0)
     {
-        xb_log(mod, "not called: the secondary %08X is not found the way the worker finds it (category %u, item record %llX)", item, cat, (unsigned long long)ir);
+        xb_log(mod, "not called: the %s %08X is not found the way the worker finds it (category %u, item record %llX)", xb_who(), item, cat, (unsigned long long)ir);
         return 0;
     }
     cm = read_pointer(g_game_base + XB_CATMGR_SLOT);
@@ -6681,8 +6712,8 @@ static int xb_worker_call(HfMod* mod, uintptr_t wd, uint32_t item, uint32_t prim
     need_arr = kidx == XB_NONE;
     old_arr = (uint64_t)arr;
     new_arr = (uint64_t)rec;
-    xb_log(mod, "the secondary %08X is in category %u, item record %llX, package link %08X; this mod's package for it is %08X (row %u), its record %llX (%u levels, the level-%u total the worker will read is %u)",
-           item, cat, (unsigned long long)ir, link, pk, row, (unsigned long long)rec, nl, prev_level, thr);
+    xb_log(mod, "the %s %08X is in category %u, item record %llX, package link %08X; this mod's package for it is %08X (row %u), its record %llX (%u levels, the level-%u total the worker will read is %u)",
+           xb_who(), item, cat, (unsigned long long)ir, link, pk, row, (unsigned long long)rec, nl, prev_level, thr);
     xb_log(mod, "a record for package %08X in the game's list: %s; so the item's link %s changed and the list %s replaced for the call",
            pk, kidx == XB_NONE ? "none" : "yes (the game's own record is used)", need_link ? "is" : "is not", need_arr ? "is" : "is not");
 
@@ -6726,14 +6757,14 @@ static void xb_call(HfMod* mod, const XbWidget* w, uint32_t prim_item, uint32_t 
     uintptr_t wd = w->root + XB_CTRL_OFF + XB_WIDGET_OFF;
     char text[260];
     g_xb_attempts++;
-    g_xb_attempted = g_xb_mission;
-    xb_log(mod, "mission end %d: calling the XP worker, game.dll+%X(widget %llX, item %08X): the loadout's secondary, package %08X, row %u, cur %u/%u prev %u/%u",
-           g_xb_mission, XB_WORKER_RVA, (unsigned long long)wd, item, pk, row, rv[2], rv[3], rv[4], rv[5]);
+    g_xb_attempted[g_xb_turn] = g_xb_mission;
+    xb_log(mod, "mission end %d: calling the XP worker, game.dll+%X(widget %llX, item %08X): the loadout's %s, package %08X, row %u, cur %u/%u prev %u/%u",
+           g_xb_mission, XB_WORKER_RVA, (unsigned long long)wd, item, xb_who(), pk, row, rv[2], rv[3], rv[4], rv[5]);
     if (!xb_worker_call(mod, wd, item, prim_item, idx, pk, row, rv[4]))
     {
         g_xb_attempts--;           /* nothing was called: the attempt does not count */
-        xb_log(mod, "the worker was NOT called for this mission end");
-        g_xb_phase = XB_DONE;
+        xb_log(mod, "the worker was NOT called for the %s", xb_who());
+        xb_turn_over();
         return;
     }
     g_xb_call_at = GetTickCount64();
@@ -6766,11 +6797,11 @@ static int xb_joiner_row(HfMod* mod, uintptr_t mgr, uint32_t row, uint32_t pk, u
     if (api->write(at, next, sizeof next) != 0 || api->read(at, back, sizeof back) != 0 || memcmp(next, back, sizeof next) != 0)
     {
         api->write(at, &rv[2], sizeof next);
-        xb_note(mod, "the secondary's row could not be written", 1);
+        xb_note(mod, "its row could not be written", 1);
         return 0;
     }
     memcpy(&rv[2], next, sizeof next);
-    xb_log(mod, "joined session: the secondary's row %u takes the XP this player's profile was paid: level %u at %u > level %u at %u", row, next[2], next[3], next[0], next[1]);
+    xb_log(mod, "joined session: the %s's row %u takes the XP this player's profile was paid: level %u at %u > level %u at %u", xb_who(), row, next[2], next[3], next[0], next[1]);
     return 1;
 }
 
@@ -6783,39 +6814,39 @@ static void xb_try(HfMod* mod, const XbWidget* w)
     uintptr_t mgr = g_game_base ? read_pointer(g_game_base + CAT_MGR_RVA) : 0;
     HfSession sess;
     char why[160];
-    int idx = -1;
+    const int turn = g_xb_turn;
+    int idx;
     memset(&sess, 0, sizeof sess);
     if (api->session) api->session(mod, &sess);
     if (api->game_state(mod) != HF_STATE_SHIP) { xb_note(mod, "the game is not on the ship", 0); return; }
-    if (g_xb_attempted == g_xb_mission) { xb_note(mod, "already done for this mission end", 1); return; }
-    if (w->root != g_xb_root) { xb_note(mod, "the widget is not the object the primary's bar ran on", 1); return; }
+    if (g_xb_attempted[turn] == g_xb_mission) { xb_note(mod, "already done for this mission end", 1); return; }
+    if (w->root != g_xb_root) { xb_note(mod, "the widget is not the object seen after the mission", 1); return; }
     if (w->valid != 1) { snprintf(why, sizeof why, "the validity byte is %u, not 1", (unsigned)w->valid); xb_note(mod, why, 0); return; }
     if (!prof || api->read(prof + 0x40, loadout, sizeof loadout) != 0) { xb_note(mod, "the profile's loadout could not be read", 0); return; }
-    if (loadout[1] != g_xb_sec_item) { xb_note(mod, "the secondary is not the one the mission ended with", 1); return; }
-    for (size_t i = 0; i < sizeof kNewPackages / sizeof kNewPackages[0]; i++)
-        if (kNewPackages[i].weapon == loadout[1] && !kNewPackages[i].primary) idx = (int)i;
-    if (idx < 0) { xb_note(mod, "the secondary is not one of this mod's, so it has no row of its own", 1); return; }
+    if (loadout[turn] != g_xb_item[turn]) { xb_note(mod, "it is not the one the mission ended with", 1); return; }
+    idx = xb_own(loadout[turn], turn);
+    if (idx < 0) { xb_note(mod, "it is not one of this mod's, so it has no row of its own", 1); return; }
     pk = kNewPackages[idx].package;
-    if (!pkg_row_known((size_t)idx, &row)) { xb_note(mod, "the secondary's row is not known this session", 1); return; }
-    if (!mgr || api->read(mgr + PROGRESS_ROWS + (uintptr_t)row * PROGRESS_ROW, rv, sizeof rv) != 0) { xb_note(mod, "the secondary's row could not be read", 0); return; }
+    if (!pkg_row_known((size_t)idx, &row)) { xb_note(mod, "its row is not known this session", 1); return; }
+    if (!mgr || api->read(mgr + PROGRESS_ROWS + (uintptr_t)row * PROGRESS_ROW, rv, sizeof rv) != 0) { xb_note(mod, "its row could not be read", 0); return; }
     if (rv[0] != pk) { snprintf(why, sizeof why, "the row's package id is %08X, not %08X", rv[0], pk); xb_note(mod, why, 1); return; }
     if (sess.role == HF_SESSION_JOINER && (!(g_xb_before_ok & (1u << idx)) || (rv[2] == g_xb_before[idx][0] && rv[3] == g_xb_before[idx][1])) &&
         !xb_joiner_row(mod, mgr, row, pk, rv))
     {
         int late = g_xb_idle_first && GetTickCount64() - g_xb_idle_first >= XB_JOINER_MS;
-        if (g_xb_phase != XB_DONE) xb_note(mod, "this player's profile has no new XP for the secondary", late);
+        if (g_xb_turn == turn && g_xb_phase != XB_DONE) xb_note(mod, "this player's profile has no new XP for it", late);
         return;
     }
-    if (rv[2] == rv[4] && rv[3] == rv[5]) { xb_note(mod, "the secondary's row has no gain to show (current equals previous)", 1); return; }
-    if (rv[2] < rv[4]) { xb_note(mod, "the secondary's current level is below its previous one", 1); return; }
-    if (rv[2] - rv[4] > 8u) { xb_note(mod, "the secondary crossed more than 8 levels: not shown", 1); return; }
-    if (rv[2] == rv[4] && rv[3] <= rv[5]) { xb_note(mod, "the secondary's progress did not rise", 1); return; }
-    if (rv[2] != rv[4]) xb_log(mod, "the secondary crossed %u level(s) this mission (level %u at %u > level %u at %u): the crossing path of the worker is used", rv[2] - rv[4], rv[4], rv[5], rv[2], rv[3]);
+    if (rv[2] == rv[4] && rv[3] == rv[5]) { xb_note(mod, "its row has no gain to show (current equals previous)", 1); return; }
+    if (rv[2] < rv[4]) { xb_note(mod, "its current level is below its previous one", 1); return; }
+    if (rv[2] - rv[4] > 8u) { xb_note(mod, "it crossed more than 8 levels: not shown", 1); return; }
+    if (rv[2] == rv[4] && rv[3] <= rv[5]) { xb_note(mod, "its progress did not rise", 1); return; }
+    if (rv[2] != rv[4]) xb_log(mod, "the %s crossed %u level(s) this mission (level %u at %u > level %u at %u): the crossing path of the worker is used", xb_who(), rv[2] - rv[4], rv[4], rv[5], rv[2], rv[3]);
     if (!api->code_matches(g_game_base + XB_WORKER_RVA, XB_WORKER_SIG)) { xb_note(mod, "the worker's first bytes are not the reviewed ones", 1); return; }
-    xb_call(mod, w, loadout[0], loadout[1], (size_t)idx, pk, row, rv);
+    xb_call(mod, w, loadout[XB_PRIMARY], loadout[turn], (size_t)idx, pk, row, rv);
 }
 
-/* after the call: when the secondary's bar showed, and when it finished */
+/* after the call: when the bar this mod runs showed, and when it finished */
 static void xb_watch(HfMod* mod, const XbWidget* w)
 {
     ULONGLONG dt = GetTickCount64() - g_xb_call_at;
@@ -6827,20 +6858,20 @@ static void xb_watch(HfMod* mod, const XbWidget* w)
         xb_log(mod, "the widget %llu ms after the call: %s", (unsigned long long)dt, text);
         if (w->hidden == 1 && w->state == 0 && w->segn == 0)
         {
-            xb_log(mod, "the widget did not show the bar after the call");
-            g_xb_phase = XB_DONE;
+            xb_log(mod, "the widget did not show the %s's bar after the call", xb_who());
+            xb_turn_over();
             return;
         }
     }
     if ((g_xb_marks & 1) && w->hidden == 1 && w->state == 0 && w->pending == 0)
     {
-        xb_log(mod, "the secondary's bar finished %llu ms after the call", (unsigned long long)dt);
-        g_xb_phase = XB_DONE;
+        xb_log(mod, "the %s's bar finished %llu ms after the call", xb_who(), (unsigned long long)dt);
+        xb_turn_over();
         return;
     }
     if (dt >= 30000ull)
     {
-        xb_log(mod, "the secondary's bar had not finished 30 s after the call: no longer watched");
+        xb_log(mod, "the %s's bar had not finished 30 s after the call: no longer watched", xb_who());
         g_xb_phase = XB_DONE;
     }
 }
@@ -6858,10 +6889,11 @@ static void xb_tick(HfMod* mod)
         if (w.hidden == 0 && w.state >= 1 && w.segn > 0)
         {
             g_xb_root = w.root;
+            g_xb_turn = XB_SECONDARY;   /* the game shows the primary's itself */
             g_xb_phase = XB_WAIT_END;
             xb_log(mod, "the primary's bar is showing (state %u, %u segment(s)), %.1f s after the mission ended", w.state, w.segn, (double)(now - g_xb_ended_at) / 1000.0);
         }
-        else if (g_xb_screens_at && now - g_xb_screens_at >= XB_NOBAR_MS)
+        else if (g_xb_screens_at && now - g_xb_screens_at >= g_xb_wait_ms)
         {
             if (xb_idle(&w))
             {
@@ -6870,8 +6902,8 @@ static void xb_tick(HfMod* mod)
                 g_xb_phase = XB_WAIT_IDLE;
                 g_xb_idle_since = 0;
                 g_xb_idle_first = now;
-                xb_log(mod, "no bar of the primary's showed in %.1f s after the screens closed (%s): the secondary's bar follows once the widget has stayed idle for %llu ms",
-                       (double)(now - g_xb_screens_at) / 1000.0, text, (unsigned long long)XB_GAP_MS);
+                xb_log(mod, "no bar of the primary's showed in %.1f s after the screens closed (%s): the %s's bar follows once the widget has stayed idle for %llu ms",
+                       (double)(now - g_xb_screens_at) / 1000.0, text, xb_who(), (unsigned long long)XB_GAP_MS);
             }
             else
             {
@@ -6897,7 +6929,7 @@ static void xb_tick(HfMod* mod)
         else if (now - g_xb_ended_at > 1800000ull) { xb_log(mod, "the primary's bar did not finish: no bar for the secondary"); g_xb_phase = XB_DONE; }
         break;
     case XB_WAIT_IDLE:
-        if (w.hidden == 0 && w.state >= 1) { xb_log(mod, "the widget is active again (the primary's bar restarted?): waiting for it to finish"); g_xb_phase = XB_WAIT_END; break; }
+        if (w.hidden == 0 && w.state >= 1) { xb_log(mod, "the widget is active again (the primary's bar restarted?): waiting for it to finish"); g_xb_turn = XB_SECONDARY; g_xb_phase = XB_WAIT_END; break; }
         if (!xb_idle(&w)) g_xb_idle_since = 0;
         else if (!g_xb_idle_since) g_xb_idle_since = now;
         if (g_xb_idle_since && now - g_xb_idle_since >= XB_GAP_MS) xb_try(mod, &w);
@@ -6934,11 +6966,15 @@ static void xb_on_mission(HfMod* mod, int ended)
     g_xb_root = 0;
     g_xb_note = 0;
     g_xb_screens_at = 0;
-    g_xb_sec_item = 0;
-    if (prof && api->read(prof + 0x40, loadout, sizeof loadout) == 0) g_xb_sec_item = loadout[1];
+    if (prof && api->read(prof + 0x40, loadout, sizeof loadout) != 0) memset(loadout, 0, sizeof loadout);
+    g_xb_item[XB_PRIMARY] = loadout[XB_PRIMARY];
+    g_xb_item[XB_SECONDARY] = loadout[XB_SECONDARY];
+    g_xb_turn = xb_own(loadout[XB_PRIMARY], XB_PRIMARY) >= 0 ? XB_PRIMARY : XB_SECONDARY;
+    g_xb_wait_ms = (uint32_t)(g_xb_turn == XB_PRIMARY ? XB_OWN_MS : XB_NOBAR_MS);
     g_xb_phase = XB_WAIT_START;
-    xb_log(mod, "armed for mission end %d (secondary item %08X): it waits for the primary's bar to show and finish, or for the post-mission screens to close with no bar, then shows the secondary's bar once",
-           g_xb_mission, g_xb_sec_item);
+    xb_log(mod, "armed for mission end %d (primary item %08X%s, secondary item %08X): it waits for the primary's bar to show and finish, or for the post-mission screens to close with no bar, then shows the %s once",
+           g_xb_mission, g_xb_item[XB_PRIMARY], g_xb_turn == XB_PRIMARY ? ", one of this mod's" : "", g_xb_item[XB_SECONDARY],
+           g_xb_turn == XB_PRIMARY ? "primary's bar and then the secondary's" : "secondary's bar");
 }
 
 /* the screen watcher: a screen closing to none on the ship is the moment the primary's bar starts; one opening cancels the wait for it */
@@ -6951,7 +6987,7 @@ static void xb_on_screen(uint32_t presenter, uint32_t last)
 
 /* ==== XS BEGIN: the XP bar's sound recorder (read only) ======================================================================================
  * The detour reads, calls the original with the very same arguments, stores what came back and returns it unchanged, with one exception:
- * THE SECONDARY'S BAR. When this mod runs the bar for the secondary, the bar's own sound requests are accepted by the engine and stay silent (seen in
+ * THE BARS THIS MOD RUNS. When this mod runs the bar for a weapon, the bar's own sound requests are accepted by the engine and stay silent (seen in
  * three missions; the reason is not known), while the same request made from this mod's tick is heard. So while that bar is watched (XB_WATCH) its
  * three sounds (the fill, the fill's end, the level-up) are not passed on by the detour: each is asked for once from the next tick (xp_snd_drain),
  * through the same game function. Once, not twice: with both requests the sounds were heard about half as loud again.
@@ -7011,7 +7047,7 @@ static void xp_game_frames(uintptr_t* out, int max, int skip)
     }
 }
 
-/* 1: a sound of the bar this mod runs for the secondary, to be played from the tick instead */
+/* 1: a sound of a bar this mod runs, to be played from the tick instead */
 static int xp_snd_moved(uint32_t key, uint32_t state)
 {
     if (g_xb_phase != XB_WATCH || state < 1u || state > 7u) return 0;
@@ -7157,6 +7193,6 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     if (hf_on_mission_end(mod, mission_ended, NULL, 0) != 0) LOG("no mission-end event: held-weapon marks are never cleared");
     if (api->on(mod, HF_EVENT_ENTITIES_READY, entities_ready, NULL) != 0) LOG("no entities event: the underbarrel slots are not opened");
     if (!api->on_game_thread(mod, tick, NULL)) { api->log(mod, "no game-thread callback: nothing renamed or owned"); return 1; }
-    LOG("Arsenal Augmenter 0.9.6: ready");
+    LOG("Arsenal Augmenter 0.9.7: ready");
     return 0;
 }
