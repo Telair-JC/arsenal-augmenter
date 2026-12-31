@@ -7193,6 +7193,6 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     if (hf_on_mission_end(mod, mission_ended, NULL, 0) != 0) LOG("no mission-end event: held-weapon marks are never cleared");
     if (api->on(mod, HF_EVENT_ENTITIES_READY, entities_ready, NULL) != 0) LOG("no entities event: the underbarrel slots are not opened");
     if (!api->on_game_thread(mod, tick, NULL)) { api->log(mod, "no game-thread callback: nothing renamed or owned"); return 1; }
-    LOG("Arsenal Augmenter 0.9.7: ready");
+    LOG("Arsenal Augmenter 0.9.8: ready");
     return 0;
 }

@@ -1,4 +1,4 @@
-Arsenal Augmenter 0.9.7 beta (HellForge shared gameplay mod)
+Arsenal Augmenter 0.9.8 beta (HellForge shared gameplay mod)
 Part of the Helldivers Hotfixer Modpack (https://github.com/Telair-JC/helldivers-hotfixer). Required together with Gunplay Governor.
 In: Complete Experience and Vanilla+ Experience.
 
@@ -44,7 +44,7 @@ HOW IT WORKS
   order is not touched and the log says so.
 
 INSTALL
-  1. Put arsenal-augmenter-0.9.7.zip in <HellForge>\mods (keep it as the zip).
+  1. Put arsenal-augmenter-0.9.8.zip in <HellForge>\mods (keep it as the zip).
   2. Switch it on on the Mods page.
   3. Start a session once, then close and restart the game (and HellForge) once so the new weapon slots are picked up.
 

@@ -4,7 +4,7 @@ Gives you more options to customize your weapons, without leaving the design spa
 
 Part of the **Helldivers Hotfixer Modpack**, a set of HellForge mods for Helldivers 2 ([github.com/Telair-JC/helldivers-hotfixer](https://github.com/Telair-JC/helldivers-hotfixer)). Required together with Gunplay Governor. Included in: Complete Experience and Vanilla+ Experience.
 
-**Version 0.9.7 (beta).** Patch notes: [Complete](https://telair-jc.github.io/helldivers-hotfixer/complete.html), [Vanilla+](https://telair-jc.github.io/helldivers-hotfixer/vanilla-plus.html). Per-mod changes: [CHANGELOG.md](CHANGELOG.md).
+**Version 0.9.8 (beta).** Patch notes: [Complete](https://telair-jc.github.io/helldivers-hotfixer/complete.html), [Vanilla+](https://telair-jc.github.io/helldivers-hotfixer/vanilla-plus.html). Per-mod changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it does
 
@@ -32,7 +32,7 @@ The three camos are copies of Arctic Camo with recoloured material tables (hellf
 
 ## Install
 
-1. Put `arsenal-augmenter-0.9.7.zip` in `<HellForge>\mods` (keep it as the zip).
+1. Put `arsenal-augmenter-0.9.8.zip` in `<HellForge>\mods` (keep it as the zip).
 2. Switch it on on the Mods page.
 3. Start a session once, then close and restart the game (and HellForge) once so the new weapon slots are picked up.
 
@@ -73,6 +73,6 @@ The patch files hold Arrowhead's own game bytes, so do not upload this folder or
 
 1. Put the unpacked `arsenal-augmenter` folder (with its `data` folder) in `<HellForge>\mods` and leave it switched off. Remove any zip copy of the same mod: two copies of one id load neither.
 2. Run `HellForge.Cli package-mod --mod mods\arsenal-augmenter` from the HellForge folder, or use **Prepare for sharing** in the mod's ⋮ menu, or run `prepare-for-sharing.bat`. Run it from inside `mods`: from outside (with `--out`) the recipe names only Steam's build, while from inside it also names HellForge's pinned game copy, so players need no Steam download. `prepare-for-sharing.bat check` only reports which bytes are the game's.
-3. Upload `<HellForge>\exports\arsenal-augmenter-0.9.7.zip` to the Release.
+3. Upload `<HellForge>\exports\arsenal-augmenter-0.9.8.zip` to the Release.
 
 Prepare for sharing refuses to write a zip if the recipe would not rebuild the files exactly.

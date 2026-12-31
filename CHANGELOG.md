@@ -2,6 +2,10 @@
 
 Every value is listed old → new on the [Vanilla+ patch notes](https://telair-jc.github.io/helldivers-hotfixer/vanilla-plus.html), which cover just Gunplay Governor and Arsenal Augmenter. The [Complete patch notes](https://telair-jc.github.io/helldivers-hotfixer/) cover the whole modpack. "Old" is the game's own value.
 
+## 0.9.8 (beta)
+
+- No changes, revision changed to keep parity with modpack
+
 ## 0.9.7 (beta)
 
 - The primary weapons that this mod gives levels now show their XP bar at the end of a mission, before the secondary weapon's: M90A Shotgun, StA-11 SMG, StA-52 Assault Rifle, M7S SMG, MA5C Assault Rifle, PLAS-39 Accelerator Rifle and R/40-K Hot-Shot Marksman Rifle. They already got the XP; only the bar was missing. Tested in a solo mission with the Hot-Shot.
